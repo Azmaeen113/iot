@@ -35,7 +35,7 @@ const seedData = {
       bedNumber: 'A-101',
       roomId: 'room-a1',
       patient: {
-        name: 'Rajesh Kumar',
+        name: 'Nihad',
         diseaseType: 'Post-operative recovery',
         prescription: 'Normal saline 500ml @ 20 drops/min',
         admittedAt: '2026-06-20T08:00:00Z',

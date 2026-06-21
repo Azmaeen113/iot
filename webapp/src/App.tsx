@@ -66,7 +66,7 @@ export default function App() {
                     {bed?.bedNumber ?? 'A-101'}
                   </p>
                   <h2 className="text-2xl font-semibold">
-                    {bed?.patient?.name ?? 'Patient'}
+                    {bed?.patient?.name ?? 'Nihad'}
                   </h2>
                   <p className="mt-1 text-sm text-teal-100/90">
                     {bed?.patient?.prescription ?? 'Saline monitoring active'}
