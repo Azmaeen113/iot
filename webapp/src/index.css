@@ -1,9 +1,94 @@
 @import "tailwindcss";
 
+:root {
+  --color-teal-primary: #0d9488;
+  --color-teal-dark: #0f766e;
+  --color-clinical-blue: #0c4a6e;
+  --color-alert-red: #dc2626;
+  --color-success-green: #059669;
+  --color-warning-amber: #d97706;
+}
+
 body {
   margin: 0;
   min-height: 100vh;
-  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   background: #f0f4f8;
   color: #1e293b;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Saline status card borders */
+.status-normal {
+  border-color: #d1fae5;
+}
+
+.status-warning {
+  border-color: #fde68a;
+  background: linear-gradient(to bottom, #fffbeb, #ffffff);
+}
+
+.status-critical {
+  border-color: #fecaca;
+  background: linear-gradient(to bottom, #fef2f2, #ffffff);
+}
+
+/* Alert pulse for critical saline / overdue tasks */
+@keyframes alert-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(220, 38, 38, 0);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(220, 38, 38, 0.15);
+  }
+}
+
+.alert-pulse {
+  animation: alert-pulse 2s ease-in-out infinite;
+}
+
+/* LED glow for active entity indicators */
+@keyframes led-glow {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.7;
+  }
+}
+
+.led-glow {
+  animation: led-glow 2s ease-in-out infinite;
+}
+
+/* Smooth page transitions */
+main {
+  animation: fade-in 0.3s ease-out;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Custom scrollbar for mobile nav */
+nav::-webkit-scrollbar {
+  display: none;
+}
+
+/* Focus styles for accessibility */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--color-teal-primary);
+  outline-offset: 2px;
 }

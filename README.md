@@ -1,65 +1,78 @@
-# IoT Smart Saline Stand
+# IoT Smart Saline Stand & Bedside Table
 
-University lab project — live saline weight monitoring with ESP32, HX711 load cell, and Firebase Realtime Database.
+Hospital saline monitoring + staff task system: **ESP32** (weight, LEDs, fingerprint) ↔ **Firebase** ↔ **React dashboard** (voice requests, entity dashboards, staff analytics).
 
 ## Architecture
 
 ```
-ESP32 + HX711  →  Firebase Realtime DB  →  React web app (live gauge)
+ESP32 (HX711, 4 LEDs, fingerprint)
+        ↓ WiFi REST
+Firebase Realtime Database
+        ↓ onValue listeners
+React web app (Vite + Tailwind)
 ```
 
 ## Quick start
 
-### Web app (live dashboard)
+### 1. Firebase
 
-```bash
-cd webapp
-cp .env.example .env   # fill Firebase values
-npm install
-npm run dev
-```
-
-Open http://localhost:5173 — weight updates every ~2 seconds when the ESP32 is running.
-
-### ESP32 firmware
-
-1. Open `firmware/saline-stand-esp32/saline_stand_esp32.ino` in Arduino IDE
-2. Copy `secrets.h.example` → `secrets.h`, fill WiFi + Firebase credentials
-3. Install libraries: **HX711**, **ArduinoJson** v7+
-4. Calibrate load cell (`CALIBRATION_MODE true` in `config.h`) — see `docs/FIRMWARE_SETUP.md`
-5. Flash to ESP32 Dev Module @ 115200 baud
-
-### Firebase seed data
+- Enable **Realtime Database**, **Email/Password**, and **Anonymous** auth
+- Device user for ESP32 (see `secrets.h.example`)
+- Seed demo data:
 
 ```bash
 cd firebase
 npm install
-# Place service account JSON as firebase/service-account.json (not committed)
+# Copy service account JSON → firebase/service-account.json
 node seed.js
 ```
+
+### 2. Web app
+
+```bash
+cd webapp
+cp .env.example .env   # fill Firebase web config
+npm install
+npm run dev
+```
+
+### 3. ESP32 firmware
+
+- **Arduino IDE:** open `arduino ide/sample/` (sketch `sample`) or `firmware/saline-stand-esp32/`
+- Copy `secrets.h.example` → `secrets.h` — WiFi + device password
+- Board: ESP32 Dev Module, upload **115200**
+- First boot: auto-calibration with 500g weight
+
+Full guide: [`docs/FIRMWARE_SETUP.md`](docs/FIRMWARE_SETUP.md)
 
 ## Project structure
 
 | Folder | Purpose |
 |--------|---------|
-| `firmware/saline-stand-esp32/` | ESP32 + HX711 + Firebase REST |
-| `webapp/` | React + Vite + Tailwind live dashboard |
-| `firebase/` | Security rules + seed script |
-| `docs/` | Setup guides |
+| `firmware/saline-stand-esp32/` | Full ESP32 firmware (REST Firebase) |
+| `arduino ide/sample/` | Same firmware for your Arduino IDE PC |
+| `webapp/` | React dashboard — overview, rooms, entities, staff, voice |
+| `firebase/` | Rules, seed script |
+| `docs/` | README, testing checklist, deploy |
 
-## Hardware wiring
+## Demo runbook
 
-| HX711 | ESP32 |
-|-------|-------|
-| VCC | 3.3V |
-| GND | GND |
-| DT | GPIO 4 |
-| SCK | GPIO 2 |
-
-Full wiring and demo checklist: [`docs/WEIGHT_SLICE_SETUP.md`](docs/WEIGHT_SLICE_SETUP.md)
+Follow [`docs/TESTING_CHECKLIST.md`](docs/TESTING_CHECKLIST.md) before your live demo.
 
 ## Firebase project
 
 - Project: `iot-project-f9851`
-- Realtime Database: `beds/bed-a101/saline` (live weight)
-- Device ID: `ESP32-BED-A101`
+- Bed: `bed-a101` (patient Nihad) — matches firmware `BED_ID`
+- Device: `ESP32-BED-A101`
+
+## Hardware pins
+
+| Component | GPIO |
+|-----------|------|
+| HX711 DOUT / SCK | 4 / 2 |
+| LEDs Doctor/Nurse/Utility/Food | 27 / 26 / 25 / 33 |
+| Fingerprint RX / TX | 16 / 17 |
+
+See [`docs/README.md`](docs/README.md) for full architecture and business rules.
+
+**Note:** Changes are kept local — not pushed to GitHub unless you choose to.

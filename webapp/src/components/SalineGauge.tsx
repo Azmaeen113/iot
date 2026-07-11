@@ -5,6 +5,8 @@ interface SalineGaugeProps {
 }
 
 function statusColor(status: string, percent: number) {
+  if (status === 'inactive' || status === 'off') return '#64748b'; // slate-500
+  if (status === 'measuring') return '#0d9488'; // teal-600
   if (status === 'empty' || percent <= 0) return '#dc2626';
   if (status === 'low' || percent < 5) return '#dc2626';
   if (percent < 15) return '#d97706';

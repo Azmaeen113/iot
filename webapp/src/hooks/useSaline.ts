@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { ref, onValue } from 'firebase/database';
 import { db, DEMO_BED_ID, waitForAuth } from '../lib/firebase';
 
-export type SalineStatus = 'active' | 'low' | 'empty' | 'none';
+export type SalineStatus = 'active' | 'low' | 'empty' | 'none' | 'inactive' | 'off' | 'measuring';
 
 export interface SalineData {
   currentWeightGrams: number;

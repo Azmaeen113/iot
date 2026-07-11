@@ -54,7 +54,7 @@ void wifiLoop() {
 }
 
 bool wifiIsConnected() {
-  return WiFi.status() == WL_CONNECTED;
+  return WiFi.status() == WL_CONNECTED && WiFi.localIP() != IPAddress(0, 0, 0, 0);
 }
 
 bool wifiTimeSynced() {
