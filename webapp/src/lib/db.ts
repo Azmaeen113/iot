@@ -107,10 +107,8 @@ export async function completeTask(
     await updateStaffStats(staffId, responseTimeSeconds);
   }
 
-  const hasPending = await hasPendingTasksForEntity(task.bedId, task.entity, taskId);
-  if (!hasPending) {
-    await updateEntityLED(task.bedId, task.entity, false);
-  }
+  // Always resync bed LEDs from remaining pending tasks so ESP turns hardware LEDs off
+  await syncEntityLEDs(task.bedId);
 }
 
 async function hasPendingTasksForEntity(

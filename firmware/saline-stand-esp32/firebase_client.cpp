@@ -3,6 +3,9 @@
 #include "secrets.h"
 #include "wifi_manager.h"
 #include "led_controller.h"
+#if ENABLE_LOAD_CELL
+#include "load_cell.h"
+#endif
 
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -12,6 +15,7 @@ static unsigned long tokenExpiresAt = 0;
 static unsigned long lastHeartbeat = 0;
 static bool authOk = false;
 static bool lowSalineAlertFired = false;
+static bool salineBelowThreshold = false; // keeps nurse LED on while weight is low
 
 static String cachedDeviceJson = "";
 static unsigned long lastDevicePoll = 0;
@@ -279,11 +283,15 @@ void firebasePollEntityLEDs() {
   String json = firebaseGet(path);
   if (json.length() < 3) return;
 
-  ledSetFromFirebase(
-    jsonGetBool(json, "doctor"),
-    jsonGetBool(json, "nurse"),
-    jsonGetBool(json, "utility"),
-    jsonGetBool(json, "food"));
+  bool doctor = jsonGetBool(json, "doctor");
+  bool nurse = jsonGetBool(json, "nurse");
+  bool utility = jsonGetBool(json, "utility");
+  bool food = jsonGetBool(json, "food");
+
+  // While saline is below threshold, never let a stale Firebase false turn the nurse LED off
+  if (salineBelowThreshold) nurse = true;
+
+  ledSetFromFirebase(doctor, nurse, utility, food);
 }
 
 bool firebaseCreateSalineLowTask() {
@@ -299,13 +307,14 @@ bool firebaseCreateSalineLowTask() {
     "\"completedByStaffId\":null,\"responseTimeSeconds\":null}",
     BED_ID, desc, ts.c_str());
 
-  bool ok = firebasePost("/tasks", String(body));
+  // Force-sync: must actually POST now (queued writes often delayed / dropped behind saline PATCHes)
+  bool ok = firebasePost("/tasks", String(body), true);
   if (ok) {
     Serial.println("[Firebase] Created saline-low nurse task");
     ledSetLocal("nurse", true);
-    char ledBody[128];
-    snprintf(ledBody, sizeof(ledBody), "{\"nurse\":true}");
-    firebasePatch(String("/beds/") + BED_ID + "/entityLEDs", String(ledBody));
+    firebasePatch(String("/beds/") + BED_ID + "/entityLEDs", "{\"nurse\":true}", true);
+  } else {
+    Serial.println("[Firebase] FAILED to create saline-low nurse task");
   }
   return ok;
 }
@@ -597,14 +606,36 @@ void firebasePollEnrollCommand() {
 }
 
 void firebaseCheckSalineAlert(float percent) {
-  if (percent < LOW_SALINE_THRESHOLD_PCT && !lowSalineAlertFired) {
-    lowSalineAlertFired = true;
-    firebaseCreateSalineLowTask();
-    firebasePatch(String("/beds/") + BED_ID + "/saline/status", "\"low\"");
+  // Track live low state so LED polls cannot clear nurse while bag is still low
+  salineBelowThreshold = (percent <= LOW_SALINE_THRESHOLD_PCT);
+
+  if (salineBelowThreshold) {
+    ledSetLocal("nurse", true);
+
+    // Re-assert Firebase LED periodically (force) so dashboard + ESP stay in sync
+    static unsigned long lastLedAssertMs = 0;
+    unsigned long now = millis();
+    if (now - lastLedAssertMs >= 4000) {
+      lastLedAssertMs = now;
+      firebasePatch(String("/beds/") + BED_ID + "/entityLEDs", "{\"nurse\":true}", true);
+    }
+
+    if (!lowSalineAlertFired) {
+      Serial.printf("[Alert] Saline LOW (%.1f%% <= %.0f%%) — creating nurse task...\n",
+                    percent, LOW_SALINE_THRESHOLD_PCT);
+      if (firebaseCreateSalineLowTask()) {
+        lowSalineAlertFired = true;
+        firebasePatch(String("/beds/") + BED_ID + "/saline/status", "\"low\"", true);
+      } else {
+        Serial.println("[Alert] Will retry saline-low task on next check");
+      }
+    }
   } else if (percent >= RECOVER_SALINE_THRESHOLD_PCT && lowSalineAlertFired) {
     lowSalineAlertFired = false;
-    firebasePatch(String("/beds/") + BED_ID + "/saline/status", "\"active\"");
-    Serial.println("[Alert] Saline recovered");
+    salineBelowThreshold = false;
+    firebasePatch(String("/beds/") + BED_ID + "/saline/status", "\"active\"", true);
+    Serial.printf("[Alert] Saline recovered (%.1f%% >= %.0f%%)\n",
+                  percent, RECOVER_SALINE_THRESHOLD_PCT);
   }
 }
 
@@ -613,6 +644,8 @@ static String parseCreatedAt(const String& chunk) {
 }
 
 void firebaseCompletePendingTasks(const char* staffId, const char* role) {
+  if (!staffId || !role || !role[0]) return;
+
   String json = firebaseGet("/tasks");
   if (json.length() < 3) return;
 
@@ -636,18 +669,13 @@ void firebaseCompletePendingTasks(const char* staffId, const char* role) {
     if (chunk.indexOf(entityNeedle) < 0) continue;
     if (chunk.indexOf(statusNeedle) < 0) continue;
 
-    int nameStart = json.lastIndexOf('"', chunkStart - 1);
     int nameEnd = chunkStart - 2;
     int nameBegin = json.lastIndexOf('"', nameEnd - 1) + 1;
+    if (nameBegin <= 0 || nameEnd <= nameBegin) continue;
     String taskId = json.substring(nameBegin, nameEnd);
 
-    String createdAt = parseCreatedAt(chunk);
     String completedAt = isoTimestamp();
-
     unsigned long responseSec = 60;
-    if (createdAt.length() > 10) {
-      responseSec = 120;
-    }
 
     char patch[384];
     snprintf(patch, sizeof(patch),
@@ -657,33 +685,74 @@ void firebaseCompletePendingTasks(const char* staffId, const char* role) {
 
     if (firebasePatch(String("/tasks/") + taskId, String(patch), true)) {
       completed++;
-      Serial.printf("[Firebase] Task %s marked done by %s\n", taskId.c_str(), staffId);
+      Serial.printf("[Firebase] Task %s marked done by %s (%s)\n",
+                    taskId.c_str(), staffId, role);
     }
   }
 
-  if (completed > 0) {
-    String staffJson = firebaseGet(String("/staff/") + staffId + "/stats");
-    int done = 0;
-    int idx = staffJson.indexOf("\"tasksCompleted\"");
-    if (idx >= 0) {
-      int colon = staffJson.indexOf(':', idx);
-      done = staffJson.substring(colon + 1).toInt();
-    }
-    done += completed;
+  if (completed <= 0) {
+    Serial.printf("[Firebase] No pending %s tasks on %s to complete\n", role, BED_ID);
+    return;
+  }
 
-    char statsPatch[128];
-    snprintf(statsPatch, sizeof(statsPatch),
-      "{\"tasksCompleted\":%d,\"totalResponseTimeSeconds\":%d,\"avgResponseTimeSeconds\":%d}",
-      done, done * 90, 90);
-    firebasePatch(String("/staff/") + staffId + "/stats", String(statsPatch), true);
+  // Update staff stats
+  String staffJson = firebaseGet(String("/staff/") + staffId + "/stats");
+  int done = 0;
+  int idx = staffJson.indexOf("\"tasksCompleted\"");
+  if (idx >= 0) {
+    int colon = staffJson.indexOf(':', idx);
+    done = staffJson.substring(colon + 1).toInt();
+  }
+  done += completed;
 
-    String tasksJson = firebaseGet("/tasks");
-    bool anyPending = tasksJson.indexOf(entityNeedle) >= 0 && tasksJson.indexOf(statusNeedle) >= 0;
-    if (!anyPending) {
-      ledSetLocal(role, false);
-      char ledOff[64];
-      snprintf(ledOff, sizeof(ledOff), "{\"%s\":false}", role);
-      firebasePatch(String("/beds/") + BED_ID + "/entityLEDs", String(ledOff), true);
+  char statsPatch[128];
+  snprintf(statsPatch, sizeof(statsPatch),
+    "{\"tasksCompleted\":%d,\"totalResponseTimeSeconds\":%d,\"avgResponseTimeSeconds\":%d}",
+    done, done * 90, 90);
+  firebasePatch(String("/staff/") + staffId + "/stats", String(statsPatch), true);
+
+  // Proper pending check: same BED + ROLE + pending must appear in ONE task object.
+  // (Old bug: separate indexOf for entity and status matched across different tasks.)
+  String tasksJson = firebaseGet("/tasks");
+  bool stillPending = false;
+  int p2 = 0;
+  while (p2 < (int)tasksJson.length()) {
+    int bedIdx = tasksJson.indexOf(bedNeedle, p2);
+    if (bedIdx < 0) break;
+    int chunkStart = tasksJson.lastIndexOf('{', bedIdx);
+    int chunkEnd = tasksJson.indexOf('}', bedIdx);
+    if (chunkStart < 0 || chunkEnd < 0) break;
+    String chunk = tasksJson.substring(chunkStart, chunkEnd + 1);
+    p2 = chunkEnd + 1;
+    if (chunk.indexOf(entityNeedle) >= 0 && chunk.indexOf(statusNeedle) >= 0) {
+      stillPending = true;
+      break;
     }
+  }
+
+  if (!stillPending) {
+    Serial.printf("[LED] All %s tasks done — turning OFF %s LED\n", role, role);
+    ledSetLocal(role, false);
+    char ledOff[64];
+    snprintf(ledOff, sizeof(ledOff), "{\"%s\":false}", role);
+    firebasePatch(String("/beds/") + BED_ID + "/entityLEDs", String(ledOff), true);
+
+    // Saline-low workflow: nurse fingerprint clears the nurse LED → also stop load monitoring
+    if (strcmp(role, "nurse") == 0) {
+#if ENABLE_LOAD_CELL
+      if (loadCellIsActive()) {
+        Serial.println("[LoadCell] Nurse acknowledged alert — deactivating load sensor");
+        salineBelowThreshold = false;
+        lowSalineAlertFired = false;
+        loadCellSetActive(false);
+        firebaseUpdateSaline(0.0f, 0.0f, "inactive");
+        // Keep nurse LED off after deactivating (updateSaline must not re-light)
+        ledSetLocal("nurse", false);
+        firebasePatch(String("/beds/") + BED_ID + "/entityLEDs", "{\"nurse\":false}", true);
+      }
+#endif
+    }
+  } else {
+    Serial.printf("[LED] %s still has pending tasks — leaving LED ON\n", role);
   }
 }

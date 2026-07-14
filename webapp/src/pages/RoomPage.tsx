@@ -160,7 +160,12 @@ export default function RoomPage() {
     };
 
     const handleToggleActive = async () => {
-      const nextActive = bed.saline.status === 'inactive';
+      // Treat none/off/inactive as "not monitoring" so Activate actually turns it on
+      const currentlyInactive =
+        bed.saline.status === 'inactive' ||
+        bed.saline.status === 'off' ||
+        bed.saline.status === 'none';
+      const nextActive = currentlyInactive;
       setActionMessage({
         type: 'info',
         text: nextActive
@@ -221,11 +226,6 @@ export default function RoomPage() {
           </div>
         )}
 
-        {/* Voice test — full width at top of bed detail */}
-        <div className="mb-6">
-          <VoiceWidget bedId={bed.id} />
-        </div>
-
         <div className="overflow-hidden rounded-2xl bg-white shadow-lg ring-1 ring-slate-200/80">
           <div className="border-b border-slate-100 bg-gradient-to-r from-teal-700 to-teal-600 px-6 py-5 text-white">
             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -256,17 +256,17 @@ export default function RoomPage() {
                   type="button"
                   onClick={() => void handleToggleActive()}
                   className={`rounded-xl px-4 py-2 text-xs font-semibold text-white shadow-sm disabled:opacity-50 transition flex items-center gap-1.5 ${
-                    bed.saline.status === 'inactive' || bed.saline.status === 'off'
+                    bed.saline.status === 'inactive' || bed.saline.status === 'off' || bed.saline.status === 'none'
                       ? 'bg-emerald-600 hover:bg-emerald-700'
                       : 'bg-rose-600 hover:bg-rose-700'
                   }`}
                 >
-                  {bed.saline.status === 'inactive' || bed.saline.status === 'off' ? '🟢 Activate Saline' : '🔴 Stop Saline (Deactivate)'}
+                  {bed.saline.status === 'inactive' || bed.saline.status === 'off' || bed.saline.status === 'none' ? '🟢 Activate Saline' : '🔴 Stop Saline (Deactivate)'}
                 </button>
 
                 <button
                   type="button"
-                  disabled={isTaring || isCalibrating || bed.saline.status === 'inactive'}
+                  disabled={isTaring || isCalibrating || bed.saline.status === 'inactive' || bed.saline.status === 'off' || bed.saline.status === 'none'}
                   onClick={() => void handleTare()}
                   className="rounded-xl bg-slate-800 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-slate-900 disabled:opacity-50 transition flex items-center gap-1.5"
                 >
@@ -369,6 +369,8 @@ export default function RoomPage() {
                   <p className="mt-1 text-sm text-slate-600">{bed.lastVoice.description}</p>
                 </div>
               )}
+
+              <VoiceWidget bedId={bed.id} />
             </div>
           </div>
 

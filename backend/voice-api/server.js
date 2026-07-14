@@ -161,20 +161,30 @@ if (!fs.existsSync(recDir)) {
   fs.mkdirSync(recDir, { recursive: true });
 }
 
-// Helper to get local LAN IP
+// Helper to get local LAN IP (prefer Wi-Fi; allow VOICE_PUBLIC_IP override)
 function getLocalIp() {
+  if (process.env.VOICE_PUBLIC_IP) return process.env.VOICE_PUBLIC_IP.trim();
+
   const interfaces = os.networkInterfaces();
+  const candidates = [];
   for (const name of Object.keys(interfaces)) {
     for (const netObj of interfaces[name] || []) {
-      if (netObj.family === 'IPv4' && !netObj.internal) {
-        return netObj.address;
+      const family = netObj.family;
+      if ((family === 'IPv4' || family === 4) && !netObj.internal) {
+        candidates.push({ name, address: netObj.address });
       }
     }
   }
-  return 'localhost';
+  const wifi = candidates.find((c) => /wi-?fi|wlan|wireless/i.test(c.name));
+  if (wifi) return wifi.address;
+  return candidates[0]?.address || 'localhost';
 }
 
-const LOCAL_IP = getLocalIp();
+function publicAudioUrl(filename) {
+  // Recompute IP each time — network can change (Ethernet ↔ Wi-Fi)
+  const ip = getLocalIp();
+  return `http://${ip}:${HTTP_PORT}/recordings/${filename}`;
+}
 
 // Generates 44-byte WAV header for 16kHz 16-bit Mono PCM
 function createWavBuffer(pcmBuffer, sampleRate = 16000) {
@@ -231,7 +241,15 @@ function applyAutoGainBoost(pcmBuffer, targetLevel = 24000) {
 // ============================================================
 const app = express();
 app.use(cors());
-app.use('/recordings', express.static(recDir));
+app.use('/recordings', express.static(recDir, {
+  setHeaders(res, filePath) {
+    if (filePath.endsWith('.wav')) {
+      res.setHeader('Content-Type', 'audio/wav');
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    }
+  },
+}));
 
 function checkKey(req, res) {
   const key = req.header('x-api-key') || req.query.key;
@@ -246,7 +264,7 @@ app.get('/health', (_req, res) => {
   res.json({
     ok: true,
     service: 'saline-voice-api',
-    localIp: LOCAL_IP,
+    localIp: getLocalIp(),
     tcpPort: TCP_PORT,
     llm: process.env.LOCAL_LLM_MODEL || 'qwen2.5:3b-instruct',
     llmUrl: process.env.LOCAL_LLM_BASE_URL || 'http://127.0.0.1:11434/v1',
@@ -276,10 +294,10 @@ app.get('/debug', (_req, res) => {
       <div class="card">
         <h2>🎙️ Bedside Voice Live Debugger</h2>
         <p>Status: <span class="badge ${exists && size > 100 ? 'ok' : 'warn'}">${exists ? 'Audio Captured (' + size + ' bytes)' : 'No Audio Captured Yet'}</span></p>
-        <p>Local IP: <code>${LOCAL_IP}</code> | TCP Stream Port: <code>${TCP_PORT}</code></p>
+        <p>Local IP: <code>${getLocalIp()}</code> | TCP Stream Port: <code>${TCP_PORT}</code></p>
         ${exists ? `
-          <p>Click Play to listen to recorded audio:</p>
-          <audio controls src="/recordings/latest.wav?t=${Date.now()}"></audio>
+          <p>Click Play to listen to recorded audio (volume up on PC/speakers):</p>
+          <audio controls autoplay src="/recordings/latest.wav?t=${Date.now()}"></audio>
         ` : '<p>Hold tactical switch on ESP32, speak into the mic, and release.</p>'}
       </div>
     </body>
@@ -293,7 +311,7 @@ app.post(
   async (req, res) => {
     if (!checkKey(req, res)) return;
     const bedId = req.header('x-bed-id') || 'bed-a101';
-    const host = req.headers.host || `${LOCAL_IP}:${HTTP_PORT}`;
+    const host = req.headers.host || `${getLocalIp()}:${HTTP_PORT}`;
     const sttLang = req.header('x-stt-lang') || process.env.WHISPER_LANGUAGE || 'bn';
     const skipFirebase = req.header('x-skip-firebase') === '1';
     const filenameHint = (req.header('x-audio-filename') || '').toLowerCase();
@@ -340,7 +358,8 @@ app.post(
       fs.writeFileSync(latestPath, outBuffer);
       fs.writeFileSync(recPath, outBuffer);
 
-      const audioUrl = `http://${host}/recordings/${path.basename(latestPath)}`;
+      // Prefer unique file so each message keeps its own recording
+      const audioUrl = `http://${host}/recordings/${path.basename(recPath)}`;
       const result = await processVoiceAudio(outBuffer, createSttClient(), {
         language: sttLang,
         filename: whisperName,
@@ -404,12 +423,14 @@ app.post('/voice/text', express.json(), async (req, res) => {
 });
 
 app.listen(HTTP_PORT, '0.0.0.0', () => {
+  const ip = getLocalIp();
   console.log(`\n╔══════════════════════════════════════════════════╗`);
   console.log(`║  Saline Stand — Voice API Server (Dual Mode)    ║`);
   console.log(`╚══════════════════════════════════════════════════╝`);
-  console.log(`  HTTP Server: http://${LOCAL_IP}:${HTTP_PORT}`);
-  console.log(`  TCP Stream:  ${LOCAL_IP}:${TCP_PORT}`);
+  console.log(`  HTTP Server: http://${ip}:${HTTP_PORT}`);
+  console.log(`  TCP Stream:  ${ip}:${TCP_PORT}`);
   console.log(`  Local LLM:   ${process.env.LOCAL_LLM_MODEL || 'qwen2.5:3b-instruct'}`);
+  console.log(`  OpenAI LLM:  ${process.env.OPENAI_CLASSIFY_MODEL || 'gpt-4o-mini'} (fallback if local fails)`);
   console.log(`  Debug Page:  http://localhost:${HTTP_PORT}/debug\n`);
   warmupLocalLlm();
 });
@@ -454,7 +475,9 @@ const tcpServer = net.createServer((socket) => {
       console.log(`[TCP] AI Transcript: "${result.transcript}"`);
       console.log(`[TCP] AI Role: ${result.entity} -> ${result.description}`);
 
-      const audioUrl = `http://${LOCAL_IP}:${HTTP_PORT}/recordings/latest.wav`;
+      const recName = path.basename(recPath);
+      const audioUrl = publicAudioUrl(recName);
+      console.log(`[TCP] Playback URL: ${audioUrl}`);
 
       // Save to Firebase (async background call)
       saveVoiceRequestToFirebase({

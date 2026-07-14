@@ -38,10 +38,10 @@ static bool i2sInit() {
   cfg.tx_desc_auto_clear = false;
 
   i2s_pin_config_t pins = {};
-  pins.bck_io_num = I2S_SCK_PIN;  // GPIO 14
-  pins.ws_io_num = I2S_WS_PIN;    // GPIO 15
+  pins.bck_io_num = I2S_SCK_PIN;  // GPIO 40
+  pins.ws_io_num = I2S_WS_PIN;    // GPIO 39
   pins.data_out_num = I2S_PIN_NO_CHANGE;
-  pins.data_in_num = I2S_SD_PIN;  // GPIO 32
+  pins.data_in_num = I2S_SD_PIN;  // GPIO 41
 
   if (i2s_driver_install(I2S_NUM_0, &cfg, 0, NULL) != ESP_OK) {
     return false;
@@ -74,10 +74,29 @@ static void streamAudioOverTcpSocket() {
   }
 
   WiFiClient tcpClient;
-  Serial.printf("[Voice] Connecting to TCP Voice Streamer at %s:%d...\n", VOICE_SERVER_IP, VOICE_SERVER_PORT);
+  Serial.printf("[Voice] ESP IP=%s  SSID=%s\n",
+                WiFi.localIP().toString().c_str(), WiFi.SSID().c_str());
+  Serial.printf("[Voice] Connecting to TCP Voice Streamer at %s:%d...\n",
+                VOICE_SERVER_IP, VOICE_SERVER_PORT);
 
-  if (!tcpClient.connect(VOICE_SERVER_IP, VOICE_SERVER_PORT)) {
+  // A few retries — first attempt sometimes fails right after WiFi join
+  bool connected = false;
+  for (int attempt = 1; attempt <= 3; attempt++) {
+    if (tcpClient.connect(VOICE_SERVER_IP, VOICE_SERVER_PORT, 5000)) {
+      connected = true;
+      break;
+    }
+    Serial.printf("[Voice] connect attempt %d failed\n", attempt);
+    delay(250);
+  }
+
+  if (!connected) {
     Serial.printf("[Voice] ERROR: Failed to connect to %s:%d\n", VOICE_SERVER_IP, VOICE_SERVER_PORT);
+    Serial.println("[Voice] Fix checklist:");
+    Serial.println("  1) PC + ESP on SAME WiFi (not iPhone hotspot if TCP blocked)");
+    Serial.println("  2) secrets.h VOICE_SERVER_IP == PC ipconfig IPv4");
+    Serial.println("  3) voice-api running (npm start) listening :8788");
+    Serial.println("  4) Windows Firewall allow TCP 8787-8788 (Run as Admin)");
     return;
   }
 
@@ -177,7 +196,7 @@ void voiceMicBegin() {
     if (maxAbs > 100) {
       Serial.println("🟢 INMP441 MIC HARDWARE WORKING!");
     } else {
-      Serial.println("⚠️ SILENCE — Check INMP441 wiring (SCK=14, WS=15, SD=32, VDD=3.3V, L/R=GND)");
+      Serial.println("⚠️ SILENCE — Check INMP441 wiring (SCK=40, WS=39, SD=41, VDD=3.3V, L/R=GND)");
     }
   } else {
     Serial.println("[Voice] ERROR: I2S init failed");

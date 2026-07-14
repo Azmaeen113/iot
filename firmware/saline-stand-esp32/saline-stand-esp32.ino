@@ -1,6 +1,6 @@
 /*
  * Saline Stand ESP32 — Full firmware (REST Firebase)
- * Sketch "saline-stand-esp32".
+ * Open this folder in Arduino IDE as sketch "sample-portable".
  *
  * Libraries (Library Manager) when ENABLE_FINGERPRINT is true:
  *   Adafruit Fingerprint Sensor Library
@@ -146,23 +146,30 @@ void loop() {
     if (now - lastNetworkAction >= 2000) { // Strict 2-second gap between secure connections
       lastNetworkAction = now;
 
-      if (firebaseHasQueuedWrites()) {
-        firebaseProcessNextQueuedWrite();
-      } else {
-        switch (networkStep) {
-          case 0:
+      // Always poll device commands (Activate / Enroll / Clear). Drain at most one
+      // queued write per cycle so a busy queue cannot block those commands forever.
+      switch (networkStep) {
+        case 0:
           // Step 0: Poll Commands (GET /devices/ESP32-BED-A101)
           firebasePollDeviceCommands();
           networkStep = 1;
           break;
 
         case 1:
-          // Step 1: Poll LEDs (GET /beds/bed-a101/entityLEDs)
+          // Always refresh LEDs so "Mark complete" / fingerprint clears propagate to hardware
           firebasePollEntityLEDs();
+          if (firebaseHasQueuedWrites()) {
+            firebaseProcessNextQueuedWrite();
+          }
           networkStep = 2;
           break;
 
         case 2:
+          if (firebaseHasQueuedWrites()) {
+            firebaseProcessNextQueuedWrite();
+            networkStep = 0;
+            break;
+          }
           // Step 2: Push Weight (if active) OR push Heartbeat
 #if ENABLE_LOAD_CELL
           if (loadCellIsActive()) {
@@ -175,16 +182,12 @@ void loop() {
             } else {
               float percent = (initialW > 0) ? (grams / initialW) * 100.0f : 100.0f;
               if (percent > 100.0f) percent = 100.0f;
+              if (percent < 0.0f) percent = 0.0f;
 
               Serial.printf("[Weight] %.1f g (%.1f%% of %.1fg baseline)\n", grams, percent, initialW);
 
-              // Check low warning trigger (50% or less of captured weight)
-              if (percent <= 50.0f) {
-                Serial.println("[Warning] Saline below 50% baseline! Activating Nurse LED...");
-                firebasePatch(String("/beds/") + BED_ID + "/entityLEDs/nurse", "true");
-                ledSetLocal("nurse", true);
-                firebaseCheckSalineAlert(percent);
-              }
+              // Always evaluate low/recover (creates nurse task + keeps LED on while low)
+              firebaseCheckSalineAlert(percent);
 
               firebaseUpdateSaline(grams, percent, salineStatusFor(percent));
             }
@@ -204,7 +207,27 @@ void loop() {
       }
     }
   }
-}
+
+  // Low-saline watchdog: run even when the Firebase write queue is busy and
+  // case-2 weight upload was skipped — so nurse LED + task still fire.
+#if ENABLE_LOAD_CELL
+  static unsigned long lastSalineAlertWatchMs = 0;
+  if (firebaseIsReady() && loadCellIsActive() && !loadCellIsCapturing()) {
+    if (now - lastSalineAlertWatchMs >= 3000) {
+      lastSalineAlertWatchMs = now;
+      float grams = loadCellGetGrams();
+      float initialW = loadCellGetInitialWeight();
+      if (initialW > 1.0f) {
+        float percent = (grams / initialW) * 100.0f;
+        if (percent > 100.0f) percent = 100.0f;
+        if (percent < 0.0f) percent = 0.0f;
+        firebaseCheckSalineAlert(percent);
+      } else {
+        Serial.println("[Alert] Waiting for baseline capture before low-saline % check");
+      }
+    }
+  }
+#endif
 
 #if ENABLE_LOAD_CELL
   // Physical Tactical Switch to toggle active state of load sensor

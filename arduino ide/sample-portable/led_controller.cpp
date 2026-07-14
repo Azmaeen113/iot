@@ -22,7 +22,7 @@ void ledBegin() {
     digitalWrite(l.pin, LOW);
     l.state = false;
   }
-  Serial.println("[LED] Initialized GPIO 27/26/25/33");
+  Serial.println("[LED] Initialized doctor/nurse/utility/food GPIOs");
 }
 
 static void writeLed(LedPin& l, bool on) {

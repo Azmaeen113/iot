@@ -6,6 +6,12 @@
 #define BED_NUMBER "A-101"
 #define FIRMWARE_VERSION "1.0.0"
 
+// ============================================================
+// Master pinout (ESP32-S3 N16R8) — DO NOT change these GPIOs
+// HX711 DOUT=1 SCK=2 | Weight sw=11 | LEDs 4/5/6/7 | FP RX=8 TX=18
+// Buzzer=15 | Mic I2S 40/39/41 | Voice PTT=10
+// ============================================================
+
 // HX711 Load Cell Sensor — DOUT=1, SCK=2
 #define ENABLE_LOAD_CELL true
 #define HX711_DOUT_PIN 1
@@ -19,6 +25,9 @@
 #define LED_FOOD_PIN    7
 
 // Fingerprint Sensor (AS608/FPM10A/R307)
+// Master table: AS608 TX→GPIO8, AS608 RX→GPIO18 (UART is crossed)
+// FP_RX_PIN = ESP32 receive pin  (wire from AS608 TX)
+// FP_TX_PIN = ESP32 transmit pin (wire to AS608 RX)
 #define ENABLE_FINGERPRINT true
 #define FP_RX_PIN 8
 #define FP_TX_PIN 18

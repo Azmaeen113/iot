@@ -1,5 +1,6 @@
 import { ENTITY_LABELS, ENTITY_COLORS, type EntityType } from '../types';
 import { useVoiceMessages } from '../hooks/useVoiceMessages';
+import { useMemo, useState } from 'react';
 
 function entityBadge(entity: EntityType | 'none') {
   if (entity === 'none') {
@@ -18,8 +19,86 @@ function entityBadge(entity: EntityType | 'none') {
   );
 }
 
+/** Voice API origin for local dashboard playback (always reachable on this PC). */
+function voiceApiOrigin(): string {
+  const fromEnv = (import.meta.env.VITE_VOICE_API_URL as string | undefined)?.trim();
+  if (fromEnv) {
+    try {
+      const u = new URL(fromEnv);
+      return `${u.protocol}//${u.host}`;
+    } catch {
+      /* fall through */
+    }
+  }
+  return 'http://localhost:8787';
+}
+
+/**
+ * Rewrite Firebase audioUrl (may point at an old LAN IP) to this PC's voice-api.
+ * Keeps the /recordings/... path so unique rec_*.wav files still play.
+ */
+function resolvePlayableUrl(stored?: string | null): string {
+  const origin = voiceApiOrigin();
+  if (!stored) return `${origin}/recordings/latest.wav?t=${Date.now()}`;
+  try {
+    const u = new URL(stored);
+    if (u.pathname.includes('/recordings/')) {
+      return `${origin}${u.pathname}${u.search || ''}`;
+    }
+  } catch {
+    /* relative / broken */
+  }
+  if (stored.startsWith('/recordings/')) return `${origin}${stored}`;
+  return stored;
+}
+
+function AudioPlayer({ src, label }: { src: string; label?: string }) {
+  const [err, setErr] = useState<string | null>(null);
+  const playUrl = useMemo(() => resolvePlayableUrl(src), [src]);
+
+  return (
+    <div className="rounded-xl bg-slate-900 p-3 shadow-inner">
+      {label && (
+        <p className="mb-1.5 text-xs font-semibold text-teal-300">{label}</p>
+      )}
+      <audio
+        key={playUrl}
+        controls
+        preload="auto"
+        className="w-full h-9"
+        src={playUrl}
+        onError={() =>
+          setErr(
+            `Cannot load audio. Is voice-api running at ${voiceApiOrigin()}?`,
+          )
+        }
+        onLoadedData={() => setErr(null)}
+      />
+      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+        <a
+          href={playUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="text-[11px] text-teal-400 hover:underline"
+        >
+          Open WAV ↗
+        </a>
+        {err ? (
+          <span className="text-[11px] text-amber-300">{err}</span>
+        ) : (
+          <span className="text-[10px] text-slate-400">Turn PC volume up if silent</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function VoiceLiveFeed() {
   const { messages, loading, latest } = useVoiceMessages(15);
+  const latestUrl =
+    latest?.audioUrl ||
+    (latest as unknown as { playbackUrl?: string } | undefined)?.playbackUrl ||
+    `${voiceApiOrigin()}/recordings/latest.wav`;
 
   return (
     <section className="rounded-2xl border border-teal-100 bg-white shadow-sm ring-1 ring-slate-200/80">
@@ -32,7 +111,7 @@ export default function VoiceLiveFeed() {
         </div>
 
         <a
-          href="http://localhost:8787/debug"
+          href={`${voiceApiOrigin()}/debug`}
           target="_blank"
           rel="noreferrer"
           className="rounded-lg bg-teal-50 border border-teal-200 px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100 transition"
@@ -48,34 +127,25 @@ export default function VoiceLiveFeed() {
               Latest Bedside Capture
             </p>
             {latest.rawPeak !== undefined && (
-              <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${
-                latest.rawPeak > 100 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
-              }`}>
-                Peak Amplitude: {latest.rawPeak} {latest.rawPeak > 100 ? '✓' : '(Quiet/Silent)'}
+              <span
+                className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                  latest.rawPeak > 100
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-amber-100 text-amber-800'
+                }`}
+              >
+                Peak Amplitude: {latest.rawPeak}{' '}
+                {latest.rawPeak > 100 ? '✓' : '(Quiet/Silent)'}
               </span>
             )}
           </div>
 
-          {/* Audio Playback Player for Latest Voice */}
-          {(() => {
-            const url = latest.audioUrl || (latest as unknown as Record<string, string>).playbackUrl || 'http://localhost:8787/recordings/latest.wav';
-            return (
-              <div className="mt-3 rounded-xl bg-slate-900 p-3 shadow-inner">
-                <p className="text-xs font-semibold text-teal-300 mb-1.5 flex items-center justify-between">
-                  <span>🔊 Bedside Voice Audio Recording:</span>
-                  <a
-                    href="http://localhost:8787/debug"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-[11px] text-teal-400 hover:underline"
-                  >
-                    Open Server Debugger ↗
-                  </a>
-                </p>
-                <audio controls key={url + (latest.createdAt || '')} className="w-full h-9" src={url} />
-              </div>
-            );
-          })()}
+          <div className="mt-3">
+            <AudioPlayer
+              src={latestUrl}
+              label="🔊 Bedside Voice Audio Recording:"
+            />
+          </div>
 
           <p className="mt-4 text-xl font-medium leading-relaxed text-slate-900" lang="bn">
             “{latest.transcript || '—'}”
@@ -84,13 +154,15 @@ export default function VoiceLiveFeed() {
           <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-slate-600">
             {entityBadge(latest.entity)}
             {latest.sentiment && (
-              <span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
-                latest.sentiment === 'Urgent' || latest.sentiment === 'Pain/Discomfort'
-                  ? 'bg-rose-100 text-rose-800'
-                  : latest.sentiment === 'Anxious' || latest.sentiment === 'Frustrated'
-                  ? 'bg-amber-100 text-amber-800'
-                  : 'bg-slate-100 text-slate-800'
-              }`}>
+              <span
+                className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                  latest.sentiment === 'Urgent' || latest.sentiment === 'Pain/Discomfort'
+                    ? 'bg-rose-100 text-rose-800'
+                    : latest.sentiment === 'Anxious' || latest.sentiment === 'Frustrated'
+                      ? 'bg-amber-100 text-amber-800'
+                      : 'bg-slate-100 text-slate-800'
+                }`}
+              >
                 {latest.sentiment}
               </span>
             )}
@@ -113,7 +185,8 @@ export default function VoiceLiveFeed() {
         {loading && <p className="text-sm text-slate-400">Loading audio log…</p>}
         {!loading && messages.length === 0 && (
           <p className="text-sm text-slate-400">
-            No voice recordings yet. Hold the tactical switch on ESP32 (GPIO 13), speak into the mic, and release.
+            No voice recordings yet. Hold the tactical switch on ESP32 (GPIO 10), speak into the
+            mic, and release.
           </p>
         )}
         {messages.map((m) => (
@@ -123,7 +196,7 @@ export default function VoiceLiveFeed() {
           >
             {m.audioUrl && (
               <div className="mb-2">
-                <audio controls className="w-full h-7" src={m.audioUrl} />
+                <AudioPlayer src={m.audioUrl} />
               </div>
             )}
 
@@ -131,28 +204,20 @@ export default function VoiceLiveFeed() {
               <p className="text-base font-medium text-slate-900" lang="bn">
                 “{m.transcript || '(empty)'}”
               </p>
-              {m.audioUrl && (
-                <a
-                  href={m.audioUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="shrink-0 rounded bg-teal-100 px-2 py-0.5 text-[10px] font-bold text-teal-800 hover:bg-teal-200"
-                >
-                  ▶ Open
-                </a>
-              )}
             </div>
 
             <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-500">
               {entityBadge(m.entity)}
               {m.sentiment && (
-                <span className={`inline-flex rounded-full px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide ${
-                  m.sentiment === 'Urgent' || m.sentiment === 'Pain/Discomfort'
-                    ? 'bg-rose-100 text-rose-800'
-                    : m.sentiment === 'Anxious' || m.sentiment === 'Frustrated'
-                    ? 'bg-amber-100 text-amber-800'
-                    : 'bg-slate-100 text-slate-800'
-                }`}>
+                <span
+                  className={`inline-flex rounded-full px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide ${
+                    m.sentiment === 'Urgent' || m.sentiment === 'Pain/Discomfort'
+                      ? 'bg-rose-100 text-rose-800'
+                      : m.sentiment === 'Anxious' || m.sentiment === 'Frustrated'
+                        ? 'bg-amber-100 text-amber-800'
+                        : 'bg-slate-100 text-slate-800'
+                  }`}
+                >
                   {m.sentiment}
                 </span>
               )}

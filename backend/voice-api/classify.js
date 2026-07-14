@@ -1,6 +1,11 @@
 /**
  * Speech → text (Whisper, Bangla + English) → AI role assignment.
  *
+ * Classification order:
+ *   1) Local Ollama LLM (preferred)
+ *   2) OpenAI chat model (fallback if local fails)
+ *   3) Keyword rules (last resort)
+ *
  * BUSINESS RULE: never assign "doctor" directly from patient voice.
  */
 
@@ -136,7 +141,7 @@ function enforceBusinessRules(result, transcript) {
 
 /**
  * Speech-to-text client. Uses OpenAI Whisper (audio -> text).
- * Kept on OpenAI because it only transcribes; the reasoning LLM is local.
+ * Kept on OpenAI because it only transcribes; the reasoning LLM prefers local Ollama.
  */
 export function createSttClient() {
   return new OpenAI({
@@ -146,9 +151,7 @@ export function createSttClient() {
 }
 
 /**
- * Local classification LLM client. Defaults to a locally running Ollama
- * instance exposing an OpenAI-compatible API at http://localhost:11434/v1.
- * No API key needed; Ollama ignores it but the SDK requires a non-empty value.
+ * Local classification LLM client (Ollama OpenAI-compatible API).
  */
 export function createLlmClient() {
   return new OpenAI({
@@ -157,18 +160,31 @@ export function createLlmClient() {
   });
 }
 
+/**
+ * Cloud OpenAI classification client (fallback when local Ollama fails).
+ * Same SDK as STT — uses OPENAI_API_KEY / optional OPENAI_BASE_URL.
+ */
+export function createCloudLlmClient() {
+  return new OpenAI({
+    apiKey: process.env.OPENAI_API_KEY || 'unused-on-gateway',
+    baseURL: process.env.OPENAI_BASE_URL || undefined,
+  });
+}
+
 const LLM_MODEL = process.env.LOCAL_LLM_MODEL || 'qwen2.5:3b-instruct';
+const CLOUD_LLM_MODEL = process.env.OPENAI_CLASSIFY_MODEL || 'gpt-4o-mini';
 
 /** Back-compat alias (older callers imported createOpenAIClient). */
 export const createOpenAIClient = createSttClient;
 
-/**
- * Classify a patient transcript into {entity, description, escalationSuggested, sentiment}
- * using the local LLM. Returns null on any failure so callers can fall back to rules.
- */
-async function classifyWithLocalLlm(transcript, llm = createLlmClient()) {
-  const completion = await llm.chat.completions.create({
-    model: LLM_MODEL,
+function hasOpenAiKey() {
+  const key = process.env.OPENAI_API_KEY || '';
+  return Boolean(key) && !key.includes('your-key') && key !== 'unused-on-gateway';
+}
+
+async function runChatClassify(client, model, transcript) {
+  const completion = await client.chat.completions.create({
+    model,
     temperature: 0,
     max_tokens: 120,
     response_format: { type: 'json_object' },
@@ -183,7 +199,20 @@ async function classifyWithLocalLlm(transcript, llm = createLlmClient()) {
   return JSON.parse(completion.choices[0]?.message?.content || '{}');
 }
 
-/** Merge local LLM with keyword rules. Rules win for medical cases and when LLM says none. */
+/** Classify with local Ollama. */
+async function classifyWithLocalLlm(transcript, llm = createLlmClient()) {
+  return runChatClassify(llm, LLM_MODEL, transcript);
+}
+
+/** Classify with OpenAI cloud model (kept as fallback). */
+async function classifyWithCloudLlm(transcript, llm = createCloudLlmClient()) {
+  if (!hasOpenAiKey()) {
+    throw new Error('OPENAI_API_KEY not configured for cloud LLM fallback');
+  }
+  return runChatClassify(llm, CLOUD_LLM_MODEL, transcript);
+}
+
+/** Merge LLM JSON with keyword rules. Rules win for medical cases and when LLM says none. */
 function mergeLlmWithRules(parsed, transcript) {
   const fromLlm = enforceBusinessRules(parsed, transcript);
   const fromRules = ruleBasedFallback(transcript);
@@ -210,6 +239,51 @@ function mergeLlmWithRules(parsed, transcript) {
     return { result: fromLlm, usedRules: false };
   }
   return { result: enforceBusinessRules(fromRules, transcript), usedRules: true };
+}
+
+/**
+ * Preferred path: local Ollama → OpenAI GPT fallback → keyword rules.
+ * Returns { ...classification, source }.
+ */
+async function classifyTranscript(transcript, forText = false) {
+  // 1) Local Ollama
+  try {
+    const parsed = await classifyWithLocalLlm(transcript);
+    const { result, usedRules } = mergeLlmWithRules(parsed, transcript);
+    if (forText) {
+      return {
+        ...result,
+        source: usedRules ? 'local-llm-text+rules' : 'local-llm-text',
+      };
+    }
+    return {
+      ...result,
+      source: usedRules ? 'local-llm+rules' : 'local-llm',
+    };
+  } catch (localErr) {
+    console.warn('[voice] Local LLM failed — trying OpenAI fallback:', localErr.message);
+  }
+
+  // 2) OpenAI cloud (kept; not removed)
+  try {
+    const parsed = await classifyWithCloudLlm(transcript);
+    const { result, usedRules } = mergeLlmWithRules(parsed, transcript);
+    if (forText) {
+      return {
+        ...result,
+        source: usedRules ? 'openai-text+rules' : 'openai-text',
+      };
+    }
+    return {
+      ...result,
+      source: usedRules ? 'openai+rules' : 'openai',
+    };
+  } catch (cloudErr) {
+    console.warn('[voice] OpenAI LLM fallback failed — using keyword rules:', cloudErr.message);
+  }
+
+  // 3) Keyword rules
+  return { ...ruleBasedFallback(transcript), source: 'fallback-rules' };
 }
 
 /** Keep the Ollama model resident (GPU/RAM) so classification stays low-latency. */
@@ -249,7 +323,15 @@ export async function warmupLocalLlm() {
     });
     console.log(`[voice] Local LLM ready (${LLM_MODEL}) — warmup ${Date.now() - t0}ms`);
   } catch (err) {
-    console.warn('[voice] Local LLM warmup failed — is Ollama running? Falling back to keyword rules:', err.message);
+    console.warn(
+      '[voice] Local LLM warmup failed — will use OpenAI classify fallback if key set, else keyword rules:',
+      err.message,
+    );
+  }
+  if (hasOpenAiKey()) {
+    console.log(`[voice] OpenAI classify fallback ready (${CLOUD_LLM_MODEL})`);
+  } else {
+    console.warn('[voice] OPENAI_API_KEY missing — cloud classify fallback unavailable (Whisper STT also needs it)');
   }
 }
 
@@ -300,14 +382,8 @@ export async function processVoiceAudio(wavBuffer, openai = createSttClient(), o
     };
   }
 
-  try {
-    const parsed = await classifyWithLocalLlm(transcript);
-    const { result, usedRules } = mergeLlmWithRules(parsed, transcript);
-    return { transcript, ...result, source: usedRules ? 'local-llm+rules' : 'local-llm' };
-  } catch (err) {
-    console.error('[voice] Local LLM classify failed:', err.message);
-    return { transcript, ...ruleBasedFallback(transcript), source: 'fallback-rules' };
-  }
+  const classified = await classifyTranscript(transcript, false);
+  return { transcript, ...classified };
 }
 
 export async function processVoiceText(text) {
@@ -319,12 +395,6 @@ export async function processVoiceText(text) {
     throw new Error('Text too short or invalid');
   }
 
-  try {
-    const parsed = await classifyWithLocalLlm(transcript);
-    const { result, usedRules } = mergeLlmWithRules(parsed, transcript);
-    return { transcript, ...result, source: usedRules ? 'local-llm-text+rules' : 'local-llm-text' };
-  } catch (err) {
-    console.error('[voice] Local LLM classify (text) failed:', err.message);
-    return { transcript, ...ruleBasedFallback(transcript), source: 'fallback-rules' };
-  }
+  const classified = await classifyTranscript(transcript, true);
+  return { transcript, ...classified };
 }

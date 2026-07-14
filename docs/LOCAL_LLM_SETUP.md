@@ -3,16 +3,18 @@
 The voice pipeline has two AI steps:
 
 1. **Speech → text** (Whisper) — still runs on OpenAI. Only the audio is sent.
-2. **Text → role/task JSON** (classification) — now runs **locally** on your machine
-   via [Ollama](https://ollama.com), so no cloud LLM is used for reasoning and there
-   is no per-request cost or latency to a remote API.
+2. **Text → role/task JSON** (classification) — prefers **local Ollama** on your machine
+   (`qwen2.5:3b-instruct`). If that fails, it falls back to **OpenAI** (`gpt-4o-mini`),
+   then keyword rules. OpenAI is not removed.
 
 ## What runs where
 
 | Step | Engine | Location |
 |------|--------|----------|
 | Transcription (audio → text) | OpenAI Whisper (`whisper-1`) | Cloud (needs `OPENAI_API_KEY`) |
-| Classification (text → JSON) | `qwen2.5:3b-instruct` on Ollama | **Local** (`http://127.0.0.1:11434`) |
+| Classification (text → JSON) | `qwen2.5:3b-instruct` on Ollama | **Local first** (`http://127.0.0.1:11434`) |
+| Classification fallback | OpenAI `gpt-4o-mini` | Cloud if Ollama fails (same `OPENAI_API_KEY`) |
+| Last resort | Keyword rules | Offline / no API |
 
 > Whisper is kept in the cloud because it only transcribes audio. If you later want a
 > fully offline pipeline, swap it for a local `whisper.cpp` / `faster-whisper` server.
@@ -69,8 +71,9 @@ On startup the server **warms up** the local model and pins it in VRAM with Olla
 - Classification results report `source: "local-llm"` (audio) or `source: "local-llm-text"` (browser).
 - If the model returns `none` but Bangla/English keywords clearly match a role, keyword rules
   override it (`source: "local-llm+rules"`).
-- If Ollama is not running or the model is missing, the server automatically falls back
-  to the built-in keyword rules (`source: "fallback-rules"`) so voice tasks still work.
+- If Ollama is not running or the model is missing, the server tries **OpenAI classify**
+  (`gpt-4o-mini`, same `OPENAI_API_KEY`; source `openai` / `openai-text`).
+- If that also fails, it falls back to keyword rules (`source: "fallback-rules"`).
 
 ## Swapping models
 

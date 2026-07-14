@@ -95,21 +95,45 @@ void fingerprintRefreshStaffCache() {
   lastStaffFetch = millis();
 }
 
+static bool tryFingerprintUart(int8_t rxPin, int8_t txPin) {
+  fpSerial.end();
+  delay(50);
+  // HardwareSerial.begin(baud, config, rxPin, txPin)
+  // rxPin = ESP RX  ← must connect to AS608 TX
+  // txPin = ESP TX  → must connect to AS608 RX
+  fpSerial.begin(57600, SERIAL_8N1, rxPin, txPin);
+  delay(200);
+  finger.begin(57600);
+  delay(100);
+  return finger.verifyPassword();
+}
+
 void fingerprintBegin() {
 #if ENABLE_BUZZER
   pinMode(BUZZER_PIN, OUTPUT);
   digitalWrite(BUZZER_PIN, LOW);
 #endif
 
-  fpSerial.begin(57600, SERIAL_8N1, FP_RX_PIN, FP_TX_PIN);
-  finger.begin(57600);
+  Serial.printf("[Fingerprint] Trying UART ESP_RX=GPIO%d ← AS608_TX, ESP_TX=GPIO%d → AS608_RX\n",
+                FP_RX_PIN, FP_TX_PIN);
 
-  if (finger.verifyPassword()) {
+  // Master pinout: AS608 TX→GPIO8, AS608 RX→GPIO18  =>  ESP RX=8, ESP TX=18
+  if (tryFingerprintUart(FP_RX_PIN, FP_TX_PIN)) {
     sensorOk = true;
-    Serial.println("[Fingerprint] Sensor found");
+    Serial.printf("[Fingerprint] Sensor found (ESP RX=%d, TX=%d)\n", FP_RX_PIN, FP_TX_PIN);
+  } else if (tryFingerprintUart(FP_TX_PIN, FP_RX_PIN)) {
+    // Physical wires were swapped relative to the table — still usable
+    sensorOk = true;
+    Serial.printf("[Fingerprint] Sensor found after RX/TX SWAP (ESP RX=%d, TX=%d)\n",
+                  FP_TX_PIN, FP_RX_PIN);
+    Serial.println("[Fingerprint] NOTE: your wires are opposite the master pinout table");
   } else {
     sensorOk = false;
-    Serial.println("[Fingerprint] Sensor NOT found — check wiring TX/RX + 5V");
+    Serial.println("[Fingerprint] Sensor NOT found");
+    Serial.println("[Fingerprint] Wire like this (crossed):");
+    Serial.println("  AS608 TX  →  ESP32-S3 GPIO 8   (ESP RX)");
+    Serial.println("  AS608 RX  →  ESP32-S3 GPIO 18  (ESP TX)");
+    Serial.println("  AS608 VCC →  5V (DevKit V1 VIN)   AS608 GND → common GND");
   }
 
   fingerprintRefreshStaffCache();
@@ -151,14 +175,22 @@ static void runClearFromWeb() {
   Serial.println("[Fingerprint] CLEAR ALL COMMAND RECEIVED — emptying sensor DB...");
   firebaseSetClearStatus("clearing", "Clearing all fingerprints from sensor...");
 
-  uint8_t p = finger.emptyDatabase();
+  // 0x01 = packet receive error — often transient UART glitch; retry a few times
+  uint8_t p = FINGERPRINT_PACKETRECIEVEERR;
+  for (int attempt = 1; attempt <= 3; attempt++) {
+    p = finger.emptyDatabase();
+    if (p == FINGERPRINT_OK) break;
+    Serial.printf("[Fingerprint] Clear attempt %d failed code: 0x%02X — retrying...\n", attempt, p);
+    delay(200);
+  }
+
   if (p == FINGERPRINT_OK) {
     Serial.println("[Fingerprint] All fingerprints cleared successfully! Triggering 4s buzzer...");
-    firebaseSetClearStatus("success", "Successfully cleared all stored fingerprints from sensor!");
+    firebaseSetClearStatus("success", "Successfully cleared all fingerprints from sensor!");
     triggerBuzzer4SecDeleteBeep();
   } else {
-    Serial.printf("[Fingerprint] Clear failed code: 0x%02X\n", p);
-    firebaseSetClearStatus("failed", "Failed to clear sensor database. Check sensor wiring.");
+    Serial.printf("[Fingerprint] Clear failed code: 0x%02X (check 5V, GND, TX↔RX on GPIO8/18)\n", p);
+    firebaseSetClearStatus("failed", "Failed to clear sensor DB (UART timeout). Check wiring TX/RX + 5V.");
   }
   delay(500);
   firebaseClearClearCommand();
@@ -324,12 +356,6 @@ static void runMatchScan() {
 
   Serial.printf("[Fingerprint] Staff %s role %s — completing tasks\n", staffId, role);
   firebaseCompletePendingTasks(staffId, role);
-
-  if (strcmp(role, "nurse") == 0) {
-    Serial.println("[Fingerprint] Nurse fingerprint authenticated. Clearing Nurse LED...");
-    firebasePatch(String("/beds/") + BED_ID + "/entityLEDs/nurse", "false");
-    ledSetLocal("nurse", false);
-  }
 }
 
 static bool isFingerprintCommandActive() {
