@@ -16,6 +16,9 @@ arduino ide/tools/
 backend/voice-api/recordings/*.wav
 debug.log
 
+# Office lock files
+~$*
+
 # Bundled third-party libraries (kept local, not committed to keep repo lean)
 arduino-audio-tools-main/
 arduino ide/libraries/
