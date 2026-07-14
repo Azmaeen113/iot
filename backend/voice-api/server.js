@@ -15,7 +15,7 @@ import os from 'os';
 import { fileURLToPath } from 'url';
 import adminPkg from 'firebase-admin';
 import { getDatabase } from 'firebase-admin/database';
-import { processVoiceAudio, processVoiceText } from './classify.js';
+import { processVoiceAudio, processVoiceText, warmupLocalLlm } from './classify.js';
 
 const { initializeApp, cert } = adminPkg;
 
@@ -243,7 +243,14 @@ function checkKey(req, res) {
 }
 
 app.get('/health', (_req, res) => {
-  res.json({ ok: true, service: 'saline-voice-api', localIp: LOCAL_IP, tcpPort: TCP_PORT });
+  res.json({
+    ok: true,
+    service: 'saline-voice-api',
+    localIp: LOCAL_IP,
+    tcpPort: TCP_PORT,
+    llm: process.env.LOCAL_LLM_MODEL || 'qwen2.5:3b-instruct',
+    llmUrl: process.env.LOCAL_LLM_BASE_URL || 'http://127.0.0.1:11434/v1',
+  });
 });
 
 app.get('/debug', (_req, res) => {
@@ -323,7 +330,8 @@ app.post(
         entity: result.entity,
         description: result.description,
         escalationSuggested: result.escalationSuggested,
-        sentiment: result.sentiment
+        sentiment: result.sentiment,
+        source: result.source,
       });
     } catch (err) {
       res.status(500).json({ ok: false, error: String(err.message || err) });
@@ -347,7 +355,9 @@ app.listen(HTTP_PORT, '0.0.0.0', () => {
   console.log(`╚══════════════════════════════════════════════════╝`);
   console.log(`  HTTP Server: http://${LOCAL_IP}:${HTTP_PORT}`);
   console.log(`  TCP Stream:  ${LOCAL_IP}:${TCP_PORT}`);
+  console.log(`  Local LLM:   ${process.env.LOCAL_LLM_MODEL || 'qwen2.5:3b-instruct'}`);
   console.log(`  Debug Page:  http://localhost:${HTTP_PORT}/debug\n`);
+  warmupLocalLlm();
 });
 
 // ============================================================

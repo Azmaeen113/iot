@@ -1,13 +1,13 @@
 # Bedside microphone → AI → Firebase task
 
-Patient speaks into a mic on the **ESP32**. Audio goes to an **AI backend** (Whisper speech-to-text + GPT role assignment). The ESP32 then creates a **task in Firebase**, which appears on the dashboard and lights the matching LED.
+Patient speaks into a mic on the **ESP32**. Audio goes to the **voice API** (Whisper speech-to-text + **local Ollama** role assignment). Results are written to **Firebase** (task + LED), which appear on the dashboard.
 
 ```
-Patient mic (INMP441) + button
-        ↓ ESP32 records 3s WAV
-AI backend (Whisper + GPT)
+Patient mic (INMP441) + PTT button
+        ↓ ESP32 streams PCM (TCP :8788) or uploads WAV (HTTP)
+Voice API (Whisper + local qwen2.5)
         ↓ entity + description
-ESP32 writes /tasks + entityLEDs
+Firebase /tasks + entityLEDs + voiceMessages
         ↓
 Dashboard (live) + physical LED
 ```
@@ -21,9 +21,9 @@ Dashboard (live) + physical LED
 | Part | Notes |
 |------|--------|
 | **INMP441** I2S MEMS microphone | Common ESP32 mic module |
-| Push button | Momentary, one side to **GPIO 13**, other to **GND** |
+| Push button | Momentary, one side to **GPIO 13**, other to **GND** (DevKit sample) |
 
-### INMP441 wiring
+### INMP441 wiring (DevKit sample)
 
 | INMP441 | ESP32 |
 |---------|--------|
@@ -34,84 +34,70 @@ Dashboard (live) + physical LED
 | SCK | **GPIO 14** |
 | L/R | **GND** (left channel) |
 
-Button: **GPIO 13** ↔ button ↔ **GND** (uses internal pull-up).
+Button: **GPIO 13** ↔ button ↔ **GND** (`INPUT_PULLUP`).
+
+Portable/S3 build uses SCK/WS/SD **40/39/41** and PTT **GPIO 10**.
 
 ---
 
 ## Software flow
 
-1. Press button → Nurse LED blinks on while recording **3 seconds**
-2. ESP32 uploads WAV to `VOICE_API_URL`
-3. Backend: Whisper transcript → GPT picks `nurse` / `utility` / `food`
-4. ESP32 POSTs task to Firebase and turns on that entity’s LED
-5. Dashboard shows the task in real time
+1. Hold PTT → ESP32 streams 16 kHz mono PCM over **TCP :8788** (portable/firmware)  
+   or records and POSTs WAV to HTTP `/voice` (older `arduino ide/sample` sketch)  
+2. Server: auto-gain → Whisper transcript → **local LLM** JSON role  
+3. Server writes Firebase task + `entityLEDs` (and `voiceMessages`)  
+4. Dashboard shows the task; ESP32 polls LEDs and lights the matching entity  
 
 ---
 
 ## Run the AI backend (required)
 
-ESP32 cannot run Whisper/GPT on-chip. You need the voice API running.
+### Option A — Local PC (lab / hotspot) — recommended
 
-### Option A — Local PC (best for lab / hotspot)
-
-1. Get an [OpenAI API key](https://platform.openai.com/api-keys) (Whisper + gpt-4o-mini).
-2. On your PC (same WiFi/hotspot as ESP32):
+1. Install **Ollama** and pull `qwen2.5:3b-instruct` — see [`LOCAL_LLM_SETUP.md`](./LOCAL_LLM_SETUP.md).  
+2. OpenAI API key for **Whisper only** (classification is local).  
+3. On your PC (same WiFi as ESP32):
 
 ```powershell
 cd "f:\E\Downloads\IOT project\backend\voice-api"
 npm install
-$env:OPENAI_API_KEY = "sk-your-key-here"
-$env:VOICE_API_KEY = "saline-voice-demo-key"
+# .env: OPENAI_API_KEY, LOCAL_LLM_*, VOICE_API_KEY
 npm start
 ```
 
-3. Find your PC’s LAN IP (`ipconfig` → IPv4, e.g. `192.168.43.10`).
-4. In `arduino ide/sample/secrets.h`:
+4. Find PC LAN IP (`ipconfig` → IPv4).  
+5. In `secrets.h`:
 
 ```cpp
-#define VOICE_API_URL "http://192.168.43.10:8787/voice"
+#define VOICE_API_URL "http://192.168.x.x:8787/voice"
 #define VOICE_API_KEY "saline-voice-demo-key"
+#define VOICE_SERVER_IP   "192.168.x.x"
+#define VOICE_SERVER_PORT 8788
 ```
 
-5. Flash ESP32 again after changing `secrets.h`.
+6. Flash ESP32 again after changing `secrets.h`.  
+7. Debug player: `http://localhost:8787/debug`
 
 ### Option B — Netlify (public URL)
 
-1. Deploy the webapp to Netlify (see `docs/DEPLOY.md`).
-2. Enable **AI Gateway** on the site (Netlify UI) so Whisper/GPT work without your own key after first deploy.
-3. Set env var `VOICE_API_KEY=saline-voice-demo-key` in Netlify.
-4. In `secrets.h`:
+Cloud function uses Whisper + **gpt-4o-mini** (not local Ollama). See `docs/DEPLOY.md` and `webapp/netlify/functions/voice.mjs`.
 
-```cpp
-#define VOICE_API_URL "https://YOUR_SITE.netlify.app/.netlify/functions/voice"
-#define VOICE_API_KEY "saline-voice-demo-key"
+---
+
+## Test phrases
+
+| Phrase | Expected entity |
+|--------|-----------------|
+| `খাবার দিন, খিদে পেয়েছে` | `food` |
+| `রুমটা পরিষ্কার করুন` | `utility` |
+| `আমার ওষুধ দরকার` | `nurse` |
+| `ডাক্তার দরকার / can't breathe` | `nurse` + escalate doctor |
+| `হ্যালো` | `none` (no task) |
+
+Self-test without hardware:
+
+```powershell
+cd backend/voice-api
+node test-local-llm.mjs
+node test-e2e-pipeline.mjs
 ```
-
----
-
-## Firmware flags (`config.h`)
-
-```cpp
-#define ENABLE_VOICE_MIC true
-```
-
-Set `false` if you have no mic yet (rest of the stand still works).
-
----
-
-## Test
-
-1. Voice API running + `OPENAI_API_KEY` set  
-2. ESP32 online (Serial: WiFi + Firebase OK)  
-3. Press button, say clearly: **"I am hungry, I need food"**  
-4. Serial: transcript + `Voice task → food`  
-5. Web dashboard → Food tasks → new pending task  
-6. Food LED (GPIO 33) ON  
-
-Try medical: **"I can't breathe, I need a doctor"** → Nurse task with escalation (not Doctor).
-
----
-
-## Browser widget
-
-The bed page still has a **browser fallback** mic/text box for demos without hardware. The real patient path is the **ESP32 bedside mic**.

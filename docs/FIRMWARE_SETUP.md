@@ -42,6 +42,8 @@ Fill in:
 
 - `WIFI_SSID` / `WIFI_PASSWORD` — phone hotspot works best
 - `FIREBASE_DEVICE_PASS` — password for the device user in Firebase Auth
+- `VOICE_SERVER_IP` / `VOICE_SERVER_PORT` — PC LAN IP running `backend/voice-api` (TCP `:8788`)
+- `VOICE_API_KEY` — must match voice-api `.env`
 
 Never commit `secrets.h`.
 

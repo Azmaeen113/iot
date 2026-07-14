@@ -134,14 +134,119 @@ function enforceBusinessRules(result, transcript) {
   return { entity, description, escalationSuggested, sentiment };
 }
 
-export function createOpenAIClient() {
+/**
+ * Speech-to-text client. Uses OpenAI Whisper (audio -> text).
+ * Kept on OpenAI because it only transcribes; the reasoning LLM is local.
+ */
+export function createSttClient() {
   return new OpenAI({
     apiKey: process.env.OPENAI_API_KEY || 'unused-on-gateway',
     baseURL: process.env.OPENAI_BASE_URL || undefined,
   });
 }
 
-export async function processVoiceAudio(wavBuffer, openai = createOpenAIClient()) {
+/**
+ * Local classification LLM client. Defaults to a locally running Ollama
+ * instance exposing an OpenAI-compatible API at http://localhost:11434/v1.
+ * No API key needed; Ollama ignores it but the SDK requires a non-empty value.
+ */
+export function createLlmClient() {
+  return new OpenAI({
+    apiKey: process.env.LOCAL_LLM_API_KEY || 'ollama-local',
+    baseURL: process.env.LOCAL_LLM_BASE_URL || 'http://127.0.0.1:11434/v1',
+  });
+}
+
+const LLM_MODEL = process.env.LOCAL_LLM_MODEL || 'qwen2.5:3b-instruct';
+
+/** Back-compat alias (older callers imported createOpenAIClient). */
+export const createOpenAIClient = createSttClient;
+
+/**
+ * Classify a patient transcript into {entity, description, escalationSuggested, sentiment}
+ * using the local LLM. Returns null on any failure so callers can fall back to rules.
+ */
+async function classifyWithLocalLlm(transcript, llm = createLlmClient()) {
+  const completion = await llm.chat.completions.create({
+    model: LLM_MODEL,
+    temperature: 0,
+    max_tokens: 120,
+    response_format: { type: 'json_object' },
+    messages: [
+      { role: 'system', content: SYSTEM_PROMPT },
+      {
+        role: 'user',
+        content: `Patient said exactly: "${transcript}"\nClassify only this text. Do not invent extra needs. Reply with JSON only.`,
+      },
+    ],
+  });
+  return JSON.parse(completion.choices[0]?.message?.content || '{}');
+}
+
+/** Merge local LLM with keyword rules. Rules win for medical cases and when LLM says none. */
+function mergeLlmWithRules(parsed, transcript) {
+  const fromLlm = enforceBusinessRules(parsed, transcript);
+  const fromRules = ruleBasedFallback(transcript);
+
+  // Emergency / doctor escalation — always trust keyword rules
+  if (fromRules.escalationSuggested === 'doctor') {
+    return { result: enforceBusinessRules(fromRules, transcript), usedRules: true };
+  }
+  // Medicine, pain, nurse — rules override wrong LLM (e.g. "ওষুধ" classified as food)
+  if (fromRules.entity === 'nurse' && fromLlm.entity !== 'nurse') {
+    return { result: enforceBusinessRules(fromRules, transcript), usedRules: true };
+  }
+  if (fromLlm.entity !== 'none') {
+    return { result: fromLlm, usedRules: false };
+  }
+  if (fromRules.entity === 'none') {
+    return { result: fromLlm, usedRules: false };
+  }
+  return { result: enforceBusinessRules(fromRules, transcript), usedRules: true };
+}
+
+/** Keep the Ollama model resident (GPU/RAM) so classification stays low-latency. */
+async function pinOllamaModel() {
+  const base = (process.env.LOCAL_LLM_BASE_URL || 'http://127.0.0.1:11434/v1').replace(/\/v1\/?$/, '');
+  try {
+    await fetch(`${base}/api/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: LLM_MODEL,
+        prompt: '',
+        keep_alive: -1,
+        options: { num_predict: 1 },
+      }),
+    });
+  } catch {
+    /* optional — OpenAI-compat warmup below still runs */
+  }
+}
+
+/** Load model into GPU/RAM on server start so the first patient voice is fast. */
+export async function warmupLocalLlm() {
+  await pinOllamaModel();
+  const llm = createLlmClient();
+  try {
+    const t0 = Date.now();
+    await llm.chat.completions.create({
+      model: LLM_MODEL,
+      temperature: 0,
+      max_tokens: 48,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'user', content: 'Patient said exactly: "hello"\nClassify only this text. Do not invent extra needs. Reply with JSON only.' },
+      ],
+    });
+    console.log(`[voice] Local LLM ready (${LLM_MODEL}) — warmup ${Date.now() - t0}ms`);
+  } catch (err) {
+    console.warn('[voice] Local LLM warmup failed — is Ollama running? Falling back to keyword rules:', err.message);
+  }
+}
+
+export async function processVoiceAudio(wavBuffer, openai = createSttClient()) {
   if (!wavBuffer || wavBuffer.length < 100) {
     throw new Error('Audio too short or empty');
   }
@@ -174,27 +279,16 @@ export async function processVoiceAudio(wavBuffer, openai = createOpenAIClient()
   }
 
   try {
-    const completion = await openai.chat.completions.create({
-      model: 'gpt-4o-mini',
-      temperature: 0.1,
-      response_format: { type: 'json_object' },
-      messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
-        {
-          role: 'user',
-          content: `Patient said exactly: "${transcript}"\nClassify only this text. Do not invent extra needs.`,
-        },
-      ],
-    });
-    const parsed = JSON.parse(completion.choices[0]?.message?.content || '{}');
-    return { transcript, ...enforceBusinessRules(parsed, transcript), source: 'ai' };
+    const parsed = await classifyWithLocalLlm(transcript);
+    const { result, usedRules } = mergeLlmWithRules(parsed, transcript);
+    return { transcript, ...result, source: usedRules ? 'local-llm+rules' : 'local-llm' };
   } catch (err) {
-    console.error('[voice] AI classify failed:', err.message);
+    console.error('[voice] Local LLM classify failed:', err.message);
     return { transcript, ...ruleBasedFallback(transcript), source: 'fallback-rules' };
   }
 }
 
-export async function processVoiceText(text, openai = createOpenAIClient()) {
+export async function processVoiceText(text) {
   const transcript = (text || '').trim();
   if (!transcript) {
     throw new Error('Empty text');
@@ -204,21 +298,11 @@ export async function processVoiceText(text, openai = createOpenAIClient()) {
   }
 
   try {
-    const completion = await openai.chat.completions.create({
-      model: 'gpt-4o-mini',
-      temperature: 0.1,
-      response_format: { type: 'json_object' },
-      messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
-        {
-          role: 'user',
-          content: `Patient said exactly: "${transcript}"\nClassify only this text.`,
-        },
-      ],
-    });
-    const parsed = JSON.parse(completion.choices[0]?.message?.content || '{}');
-    return { transcript, ...enforceBusinessRules(parsed, transcript), source: 'ai-text' };
-  } catch {
+    const parsed = await classifyWithLocalLlm(transcript);
+    const { result, usedRules } = mergeLlmWithRules(parsed, transcript);
+    return { transcript, ...result, source: usedRules ? 'local-llm-text+rules' : 'local-llm-text' };
+  } catch (err) {
+    console.error('[voice] Local LLM classify (text) failed:', err.message);
     return { transcript, ...ruleBasedFallback(transcript), source: 'fallback-rules' };
   }
 }

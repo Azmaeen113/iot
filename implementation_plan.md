@@ -1,5 +1,7 @@
 # Implementation Plan - Jonomot (BD Citizen Engagement Portal)
 
+> **Not part of the IoT Smart Saline Stand.** Unrelated historical note — see root `README.md` for this repo’s real docs.
+
 Jonomot (জনমত) is a production-grade, secure, and visually stunning web platform designed for Bangladeshi citizens to voice local/national problems, suggest solutions, propose policy enhancements, and request direct governmental intervention. 
 
 The application facilitates direct interaction between:

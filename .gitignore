@@ -12,6 +12,10 @@ webapp/dist/
 firebase-debug.log
 arduino ide/tools/
 
+# Voice captures (local only)
+backend/voice-api/recordings/*.wav
+debug.log
+
 # Bundled third-party libraries (kept local, not committed to keep repo lean)
 arduino-audio-tools-main/
 arduino ide/libraries/

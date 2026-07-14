@@ -1,6 +1,6 @@
 # IoT Smart Saline Stand & Bedside Table
 
-University lab prototype: ESP32 saline weight monitoring, entity LEDs, fingerprint task completion, and a React dashboard — all connected through **Firebase Realtime Database**.
+University lab prototype: ESP32 saline weight monitoring, entity LEDs, fingerprint task completion, bedside voice (Whisper + **local Ollama LLM**), and a React dashboard — all connected through **Firebase Realtime Database**.
 
 ## Architecture
 
@@ -8,75 +8,81 @@ University lab prototype: ESP32 saline weight monitoring, entity LEDs, fingerpri
 ┌─────────────────────────┐
 │   ESP32 DevKit V1        │
 │  - HX711 + Load Cell     │──┐
-│  - 4× LED (entities)     │  │   WiFi
+│  - 4× LED (entities)     │  │   WiFi REST
 │  - R307 Fingerprint      │  │
-│  - INMP441 mic + button  │──┼──► Voice AI API (Whisper+GPT)
-└─────────────────────────┘  │         │
-                              │         ▼ role + description
-                              ▼         │
-                    ┌──────────────────┐│
-                    │ Firebase RTDB    │◄┘  ESP32 creates /tasks
-                    │ + Auth           │◄──── React dashboard (live)
+│  - INMP441 mic + button  │──┼──► Voice API :8787/:8788
+└─────────────────────────┘  │     Whisper + Ollama (local)
+                              │         │
+                              ▼         ▼ role + description
+                    ┌──────────────────┐
+                    │ Firebase RTDB    │◄──── React dashboard (live)
+                    │ + Auth           │
                     └──────────────────┘
 ```
 
-See `docs/VOICE_MIC_SETUP.md` for bedside mic wiring and AI backend.
+See `docs/VOICE_MIC_SETUP.md` and `docs/LOCAL_LLM_SETUP.md`.
 
 | Layer | Path | Role |
 |-------|------|------|
-| Firmware | `firmware/saline-stand-esp32/` | Weight, LEDs, fingerprint, saline alerts |
-| Arduino IDE copy | `arduino ide/sample/` | Same firmware, open as sketch `sample` |
-| Web app | `webapp/` | Nurse/doctor dashboards, voice widget, charts |
+| Firmware | `firmware/saline-stand-esp32/` | Weight, LEDs, fingerprint, TCP voice |
+| Arduino IDE (DevKit) | `arduino ide/sample/` | Verified pin map + HTTP voice |
+| Arduino IDE (portable) | `arduino ide/sample-portable/` | S3 / TCP voice variant |
+| Web app | `webapp/` | Nurse/doctor dashboards, voice feed |
+| Voice API | `backend/voice-api/` | STT + local LLM classification |
 | Firebase | `firebase/` | Rules, seed script |
-| Docs | `docs/` | Setup, testing, deploy |
+| Report | `docs/Smart_Saline_Stand_Project_Report.docx` | Compact Word report |
 
 ## Tech stack
 
-- **MCU:** ESP32 DevKit V1, Arduino framework
-- **Sensors:** HX711 + load cell, R307/AS608 fingerprint (optional `ENABLE_FINGERPRINT`)
-- **Backend:** Firebase Realtime Database + Auth (device email for ESP32, anonymous for web)
-- **Frontend:** React 18, Vite, TypeScript, Tailwind CSS, Recharts, react-router-dom
+- **MCU:** ESP32 DevKit V1 (canonical) / ESP32-S3 portable variant  
+- **Sensors:** HX711 + load cell, R307/AS608 fingerprint, INMP441 I2S mic  
+- **AI:** OpenAI Whisper (STT) + local **qwen2.5:3b-instruct** via Ollama  
+- **Backend:** Firebase Realtime Database + Auth  
+- **Frontend:** React, Vite, TypeScript, Tailwind, Recharts  
 
 ## Data model (RTDB)
 
-- `beds/<bedId>` — patient, saline readings, `entityLEDs`
-- `tasks/<taskId>` — pending/done tasks per bed + entity
-- `staff/<staffId>` — roles, `fingerprintId`, performance stats
-- `devices/<deviceId>` — `lastSeen`, `wifiConnected`, firmware version
-
-See `firebase/seed.js` for a full example.
+- `beds/<bedId>` — patient, saline, `entityLEDs`, `lastVoice`
+- `tasks/<taskId>` — pending/done tasks
+- `staff/<staffId>` — roles, `fingerprintId`, stats
+- `devices/<deviceId>` — heartbeat + fingerprint commands
+- `voiceMessages/<id>` — bedside voice log
 
 ## Quick start
 
-1. **Firebase:** Enable Realtime Database + Email/Password + **Anonymous** auth. Create device user for ESP32.
-2. **Seed data:** Copy service account JSON to `firebase/service-account.json`, then `cd firebase && npm install && node seed.js`
-3. **Firmware:** Copy `secrets.h.example` → `secrets.h`, fill WiFi + device password. Flash `arduino ide/sample` or `firmware/saline-stand-esp32`.
-4. **Web app:** Copy `webapp/.env.example` → `webapp/.env`, then `cd webapp && npm install && npm run dev`
-5. **Demo:** Follow `docs/TESTING_CHECKLIST.md`
+1. **Firebase:** Enable Realtime Database + Email/Password + Anonymous auth. Create device user for ESP32.  
+2. **Seed:** `cd firebase && npm install && node seed.js`  
+3. **Ollama:** pull `qwen2.5:3b-instruct` (see `LOCAL_LLM_SETUP.md`)  
+4. **Voice API:** `cd backend/voice-api && npm start`  
+5. **Firmware:** `secrets.h.example` → `secrets.h`, set WiFi + **VOICE_SERVER_IP** / PC IP  
+6. **Web:** `cd webapp && npm run dev`  
+7. **Demo:** `docs/TESTING_CHECKLIST.md`
 
-## Hardware pins (ESP32)
+## Hardware pins (ESP32 DevKit — canonical)
 
 | Component | GPIO |
 |-----------|------|
-| HX711 DOUT | 4 |
-| HX711 SCK | 2 |
-| LED Doctor | 27 |
-| LED Nurse | 26 |
-| LED Utility | 25 |
-| LED Food | 33 |
-| Fingerprint RX | 16 |
-| Fingerprint TX | 17 |
+| HX711 DOUT / SCK | 4 / 2 |
+| LED Doctor / Nurse / Utility / Food | 27 / 26 / 25 / 33 |
+| Fingerprint RX / TX | 16 / 17 |
+| INMP441 SCK / WS / SD | 14 / 15 / 32 |
+| PTT button | 13 |
 
-Fingerprint **VCC → 5V (VIN)**. HX711 **VCC → 3.3V**. LEDs via 220Ω to GND.
+Fingerprint **VCC → 5V**. INMP441 **VDD → 3.3V**. LEDs via 220Ω to GND.
+
+> ESP32-S3 portable build uses different GPIOs — see root `README.md` §3.
 
 ## Business rules
 
-- Patient voice requests **never** create Doctor tasks directly — they route to Nurse with `escalationSuggested: "doctor"`.
-- LEDs reflect `beds/<id>/entityLEDs` from Firebase (web + firmware stay in sync).
-- Saline below 5% creates one nurse task per low event (no spam).
+- Patient voice **never** creates Doctor tasks — Nurse + `escalationSuggested: "doctor"`.  
+- LEDs mirror `beds/<id>/entityLEDs`.  
+- Saline low threshold: **5%** on DevKit sample · **50%** on portable/firmware builds.  
 
 ## Further reading
 
-- [FIRMWARE_SETUP.md](./FIRMWARE_SETUP.md) — Arduino IDE, calibration, libraries
-- [TESTING_CHECKLIST.md](./TESTING_CHECKLIST.md) — Live demo runbook
-- [DEPLOY.md](./DEPLOY.md) — Netlify deployment
+- [FIRMWARE_SETUP.md](./FIRMWARE_SETUP.md)  
+- [VOICE_MIC_SETUP.md](./VOICE_MIC_SETUP.md)  
+- [LOCAL_LLM_SETUP.md](./LOCAL_LLM_SETUP.md)  
+- [TESTING_CHECKLIST.md](./TESTING_CHECKLIST.md)  
+- [DEPLOY.md](./DEPLOY.md)  
+- [Smart_Saline_Stand_Project_Report.docx](./Smart_Saline_Stand_Project_Report.docx)
