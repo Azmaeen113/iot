@@ -221,6 +221,11 @@ export default function RoomPage() {
           </div>
         )}
 
+        {/* Voice test — full width at top of bed detail */}
+        <div className="mb-6">
+          <VoiceWidget bedId={bed.id} />
+        </div>
+
         <div className="overflow-hidden rounded-2xl bg-white shadow-lg ring-1 ring-slate-200/80">
           <div className="border-b border-slate-100 bg-gradient-to-r from-teal-700 to-teal-600 px-6 py-5 text-white">
             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -364,8 +369,6 @@ export default function RoomPage() {
                   <p className="mt-1 text-sm text-slate-600">{bed.lastVoice.description}</p>
                 </div>
               )}
-
-              <VoiceWidget bedId={bed.id} />
             </div>
           </div>
 

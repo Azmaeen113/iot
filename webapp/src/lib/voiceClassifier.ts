@@ -34,6 +34,10 @@ const DOCTOR_KEYWORDS = [
   'bleeding',
   'worse',
   'critical',
+  'ডাক্তার',
+  'জরুরি',
+  'ব্যথা',
+  'শ্বাস',
 ];
 
 const FOOD_KEYWORDS = [
@@ -49,6 +53,12 @@ const FOOD_KEYWORDS = [
   'drink',
   'water',
   'juice',
+  'খাবার',
+  'খিদে',
+  'পানি',
+  'চা',
+  'দুধ',
+  'ভাত',
 ];
 
 const UTILITY_KEYWORDS = [
@@ -68,7 +78,11 @@ const UTILITY_KEYWORDS = [
   'cold',
   'hot',
   'fan',
-  'blanket',
+  'চাদর',
+  'পরিষ্কার',
+  'গরম',
+  'ঠান্ডা',
+  'পাখা',
 ];
 
 const NURSE_KEYWORDS = [
@@ -82,6 +96,11 @@ const NURSE_KEYWORDS = [
   'bandage',
   'help',
   'assistance',
+  'নার্স',
+  'ওষুধ',
+  'ইনজেকশন',
+  'স্যালাইন',
+  'সাহায্য',
 ];
 
 function containsAny(text: string, keywords: string[]): boolean {

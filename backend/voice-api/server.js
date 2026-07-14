@@ -15,7 +15,7 @@ import os from 'os';
 import { fileURLToPath } from 'url';
 import adminPkg from 'firebase-admin';
 import { getDatabase } from 'firebase-admin/database';
-import { processVoiceAudio, processVoiceText, warmupLocalLlm } from './classify.js';
+import { processVoiceAudio, processVoiceText, warmupLocalLlm, createSttClient } from './classify.js';
 
 const { initializeApp, cert } = adminPkg;
 
@@ -289,37 +289,75 @@ app.get('/debug', (_req, res) => {
 
 app.post(
   '/voice',
-  express.raw({ type: ['audio/wav', 'application/octet-stream', '*/*'], limit: '10mb' }),
+  express.raw({ type: ['audio/wav', 'audio/webm', 'audio/mpeg', 'audio/mp4', 'audio/ogg', 'application/octet-stream', '*/*'], limit: '15mb' }),
   async (req, res) => {
     if (!checkKey(req, res)) return;
     const bedId = req.header('x-bed-id') || 'bed-a101';
     const host = req.headers.host || `${LOCAL_IP}:${HTTP_PORT}`;
+    const sttLang = req.header('x-stt-lang') || process.env.WHISPER_LANGUAGE || 'bn';
+    const skipFirebase = req.header('x-skip-firebase') === '1';
+    const filenameHint = (req.header('x-audio-filename') || '').toLowerCase();
 
     try {
       let buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || []);
-      const pcmPart = buffer.subarray(44);
-      applyAutoGainBoost(pcmPart);
+      if (!buffer.length) {
+        return res.status(400).json({ ok: false, error: 'Empty audio body' });
+      }
 
-      const latestPath = path.join(recDir, 'latest.wav');
-      const recPath = path.join(recDir, `rec_${Date.now()}.wav`);
-      fs.writeFileSync(latestPath, buffer);
-      fs.writeFileSync(recPath, buffer);
+      const looksLikeWav =
+        buffer.length >= 12 &&
+        buffer.toString('ascii', 0, 4) === 'RIFF' &&
+        buffer.toString('ascii', 8, 12) === 'WAVE';
 
-      const audioUrl = `http://${host}/recordings/latest.wav`;
-      const result = await processVoiceAudio(buffer);
-      const rawPeak = getPcmPeakAmplitude(pcmPart);
+      let outBuffer = buffer;
+      let rawPeak = 0;
+      let whisperName = 'patient.wav';
 
-      // Save to Firebase (async background call)
-      saveVoiceRequestToFirebase({
-        bedId,
-        audioUrl,
-        transcript: result.transcript,
-        entity: result.entity,
-        description: result.description,
-        escalationSuggested: result.escalationSuggested,
-        sentiment: result.sentiment,
-        rawPeak
-      }).catch(e => console.error('[HTTP voice] Firebase save failed:', e.message));
+      if (looksLikeWav) {
+        const pcmPart = buffer.subarray(44);
+        applyAutoGainBoost(pcmPart);
+        outBuffer = Buffer.from(buffer);
+        pcmPart.copy(outBuffer, 44);
+        rawPeak = getPcmPeakAmplitude(outBuffer.subarray(44));
+        whisperName = 'patient.wav';
+      } else {
+        // Browser MediaRecorder uploads (webm/ogg/m4a) — send as-is to Whisper
+        if (filenameHint.endsWith('.webm') || req.headers['content-type']?.includes('webm')) {
+          whisperName = 'patient.webm';
+        } else if (filenameHint.endsWith('.ogg') || req.headers['content-type']?.includes('ogg')) {
+          whisperName = 'patient.ogg';
+        } else if (filenameHint.endsWith('.m4a') || filenameHint.endsWith('.mp4') || req.headers['content-type']?.includes('mp4')) {
+          whisperName = 'patient.m4a';
+        } else if (filenameHint.endsWith('.mp3') || req.headers['content-type']?.includes('mpeg')) {
+          whisperName = 'patient.mp3';
+        } else {
+          whisperName = filenameHint || 'patient.webm';
+        }
+      }
+
+      const latestPath = path.join(recDir, looksLikeWav ? 'latest.wav' : `latest.${whisperName.split('.').pop()}`);
+      const recPath = path.join(recDir, `rec_${Date.now()}_${whisperName}`);
+      fs.writeFileSync(latestPath, outBuffer);
+      fs.writeFileSync(recPath, outBuffer);
+
+      const audioUrl = `http://${host}/recordings/${path.basename(latestPath)}`;
+      const result = await processVoiceAudio(outBuffer, createSttClient(), {
+        language: sttLang,
+        filename: whisperName,
+      });
+
+      if (!skipFirebase) {
+        saveVoiceRequestToFirebase({
+          bedId,
+          audioUrl,
+          transcript: result.transcript,
+          entity: result.entity,
+          description: result.description,
+          escalationSuggested: result.escalationSuggested,
+          sentiment: result.sentiment,
+          rawPeak
+        }).catch(e => console.error('[HTTP voice] Firebase save failed:', e.message));
+      }
 
       res.json({
         ok: true,
@@ -342,8 +380,24 @@ app.post(
 app.post('/voice/text', express.json(), async (req, res) => {
   if (!checkKey(req, res)) return;
   try {
-    const result = await processVoiceText(req.body?.text || '');
-    res.json({ ok: true, ...result });
+    const text = req.body?.text || '';
+    const bedId = req.body?.bedId || req.header('x-bed-id') || null;
+    const result = await processVoiceText(text);
+
+    if (bedId) {
+      await saveVoiceRequestToFirebase({
+        bedId,
+        audioUrl: null,
+        transcript: result.transcript,
+        entity: result.entity,
+        description: result.description,
+        escalationSuggested: result.escalationSuggested,
+        sentiment: result.sentiment,
+        rawPeak: null,
+      });
+    }
+
+    res.json({ ok: true, ...result, bedId: bedId || undefined });
   } catch (err) {
     res.status(500).json({ ok: false, error: String(err.message || err) });
   }
@@ -394,7 +448,9 @@ const tcpServer = net.createServer((socket) => {
     fs.writeFileSync(recPath, wavBuffer);
 
     try {
-      const result = await processVoiceAudio(wavBuffer);
+      const result = await processVoiceAudio(wavBuffer, createSttClient(), {
+        language: process.env.WHISPER_LANGUAGE || 'bn',
+      });
       console.log(`[TCP] AI Transcript: "${result.transcript}"`);
       console.log(`[TCP] AI Role: ${result.entity} -> ${result.description}`);
 

@@ -3,9 +3,9 @@
 Hospital bedside IoT prototype by **[Azmaeen113](https://github.com/Azmaeen113)**: saline weight monitoring, fingerprint staff verification, Bangla/English bedside voice → **local LLM** role assignment, and a live React nurse-station dashboard — all synced through Firebase Realtime Database.
 
 > Compact colourful Word report (diagrams + snippets for handwriting):  
-> [`docs/Smart_Saline_Stand_Project_Report_new.docx`](docs/Smart_Saline_Stand_Project_Report_new.docx)  
-> *(If the older `.docx` is open in Word, use this `_new` file — close Word and rename to drop `_new` when ready.)*  
+> [`docs/Smart_Saline_Stand_Project_Report.docx`](docs/Smart_Saline_Stand_Project_Report.docx)  
 > Regenerate: `python scripts/generate_project_report.py`
+
 
 ---
 

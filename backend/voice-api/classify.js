@@ -196,6 +196,13 @@ function mergeLlmWithRules(parsed, transcript) {
   if (fromRules.entity === 'nurse' && fromLlm.entity !== 'nurse') {
     return { result: enforceBusinessRules(fromRules, transcript), usedRules: true };
   }
+  // Clear food / utility requests — never drop to none if keywords match
+  if (fromRules.entity === 'food' && fromLlm.entity === 'none') {
+    return { result: enforceBusinessRules(fromRules, transcript), usedRules: true };
+  }
+  if (fromRules.entity === 'utility' && fromLlm.entity === 'none') {
+    return { result: enforceBusinessRules(fromRules, transcript), usedRules: true };
+  }
   if (fromLlm.entity !== 'none') {
     return { result: fromLlm, usedRules: false };
   }
@@ -246,20 +253,35 @@ export async function warmupLocalLlm() {
   }
 }
 
-export async function processVoiceAudio(wavBuffer, openai = createSttClient()) {
+export async function processVoiceAudio(wavBuffer, openai = createSttClient(), options = {}) {
   if (!wavBuffer || wavBuffer.length < 100) {
     throw new Error('Audio too short or empty');
   }
 
+  // Prefer Bangla for this ward. OpenAI Whisper rejects ISO code "bn", so we
+  // guide with a Bangla prompt instead of the language= field.
+  const preferBangla = (options.language || process.env.WHISPER_LANGUAGE || 'bn')
+    .toLowerCase()
+    .startsWith('bn');
+  const filename = options.filename || 'patient.wav';
+  const mime =
+    filename.endsWith('.webm') ? 'audio/webm'
+      : filename.endsWith('.ogg') ? 'audio/ogg'
+        : filename.endsWith('.m4a') || filename.endsWith('.mp4') ? 'audio/mp4'
+          : filename.endsWith('.mp3') ? 'audio/mpeg'
+            : 'audio/wav';
+
   let transcript = '';
 
   try {
-    const file = await toFile(wavBuffer, 'patient.wav', { type: 'audio/wav' });
+    const file = await toFile(wavBuffer, filename, { type: mime });
     const transcription = await openai.audio.transcriptions.create({
       file,
       model: 'whisper-1',
       temperature: 0,
-      prompt: 'রোগীর ভয়েস মেসেজ। Hospital patient bedside voice assistance request.',
+      prompt: preferBangla
+        ? 'রোগী বাংলায় কথা বলছেন। উদাহরণ: খাবার দিন, আমার খিদে পেয়েছে, ওষুধ দরকার, নার্স ডাকো, ডাক্তার লাগবে, রুম পরিষ্কার করুন, পানি দিন, শরীর ব্যথা।'
+        : 'Hospital patient bedside voice. Food, medicine, nurse, doctor, clean, water, pain, help.',
     });
     transcript = (transcription.text || '').trim();
   } catch (err) {
@@ -267,7 +289,7 @@ export async function processVoiceAudio(wavBuffer, openai = createSttClient()) {
     transcript = '(Bedside Voice Recorded)';
   }
 
-  console.log('[voice] Raw transcript:', JSON.stringify(transcript));
+  console.log('[voice] Raw transcript:', JSON.stringify(transcript), preferBangla ? `(Bangla, ${filename})` : `(${filename})`);
 
   if (isHallucinatedTranscript(transcript) || transcript === '(Bedside Voice Recorded)') {
     const cleanText = 'Bedside Voice Recorded';

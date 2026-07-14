@@ -16,8 +16,12 @@ arduino ide/tools/
 backend/voice-api/recordings/*.wav
 debug.log
 
-# Office lock files
+# Office lock files / duplicate report drafts
 ~$*
+docs/*_new.docx
+
+# Internal AI tooling (not part of the student project)
+.refact/
 
 # Bundled third-party libraries (kept local, not committed to keep repo lean)
 arduino-audio-tools-main/
