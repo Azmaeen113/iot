@@ -3,12 +3,69 @@
 Hospital bedside IoT prototype by **[Azmaeen113](https://github.com/Azmaeen113)**: saline weight monitoring, fingerprint staff verification, Bangla/English bedside voice → **local LLM** role assignment, and a live React nurse-station dashboard — all synced through Firebase Realtime Database.
 
 > Compact colourful Word report (diagrams + snippets for handwriting):  
-> [`docs/Smart_Saline_Stand_Project_Report.docx`](docs/Smart_Saline_Stand_Project_Report.docx)  
+> [`docs/Smart_Saline_Stand_Project_Report_new.docx`](docs/Smart_Saline_Stand_Project_Report_new.docx)  
+> *(If the older `.docx` is open in Word, use this `_new` file — close Word and rename to drop `_new` when ready.)*  
 > Regenerate: `python scripts/generate_project_report.py`
 
 ---
 
-## 1. Purpose
+## Why this project matters
+
+In busy wards, empty saline bags, missed patient calls, and unclear “who should respond” create delay and risk. This system turns the bedside into a **connected care point**: sensors watch IV fluid, patients speak requests in Bangla or English, AI assigns the right staff role, and the nursing station sees everything live — without flooding doctors with every bedside ask.
+
+It is designed for **Bangladeshi and similar hospital settings**: mixed language, high patient load, limited nurse time, and a need for low-cost hardware that still feels modern and accountable.
+
+---
+
+## Key features & functionalities
+
+| Feature | What it does |
+|---------|----------------|
+| **Smart saline monitoring** | HX711 load cell tracks bag weight %; low level creates a nurse alert + LED |
+| **Bedside voice assistant** | Push-to-talk mic → Whisper transcript → **local LLM** picks Nurse / Utility / Food |
+| **Safe medical routing** | Patient voice **never** pages a doctor directly; urgency → nurse + escalate flag |
+| **Entity LED indicators** | Physical lights at bed for Doctor / Nurse / Utility / Food mirror Firebase tasks |
+| **Fingerprint accountability** | Staff scan to complete tasks, clear LEDs, and log response performance |
+| **Live nurse dashboard** | Overview, rooms, entity boards, saline gauge, voice feed, staff charts |
+| **Bangla + English** | Patients can ask for food, cleaning, medicine, or help in either language |
+| **Local AI classification** | Role assignment runs on **Ollama (qwen2.5)** on the hospital PC — lower cloud cost |
+| **Realtime sync** | ESP32 ↔ Firebase ↔ React so ward board and bed LEDs stay consistent |
+| **Demo-ready workflow** | Enroll fingerprints, admit patients, calibrate weight, test voice end-to-end |
+
+---
+
+## How it helps hospitals & medical systems
+
+**For patients**
+- Faster help without waiting for a nurse to walk past and notice them  
+- Natural speech (including Bangla) instead of only call bells that give no context  
+- Fewer empty-IV surprises when weight monitoring triggers early alerts  
+
+**For nurses & ward staff**
+- Clear task queues by role (nurse / utility / food) instead of one overloaded bell  
+- Bedside LEDs show *who* is needed before opening the app  
+- Fingerprint completion builds a simple accountability trail and response-time stats  
+
+**For doctors**
+- Protected from non-clinical noise (food, sheets, water)  
+- True urgency still surfaces via nurse escalation (`escalationSuggested: doctor`)  
+
+**For hospital administration**
+- Low-cost IoT path toward digital wards without replacing the whole HIS at once  
+- Live visibility across beds for staffing and demo/training use  
+- Data trail of voice requests and completed tasks for quality improvement  
+
+**Significance for medical systems**
+- Moves wards from **reactive call-bell culture** toward **structured, role-based digital triage**  
+- Combines **IoT sensing + AI language understanding + identity** in one bedside unit  
+- Fits teaching hospitals and labs as a scalable prototype for smart-bed / smart-stand programs  
+- Supports **patient safety** (saline) and **service quality** (food, hygiene, nursing) in one loop  
+
+![Hospital impact](docs/report-assets/impact.png)
+
+---
+
+## 1. Purpose (what the system does)
 
 - Monitor saline bag weight (HX711 + load cell) and alert when low  
 - Route patient voice requests to **Nurse / Utility / Food** (never Doctor directly)  

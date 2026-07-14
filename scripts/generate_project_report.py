@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT_DOCX = ROOT / "docs" / "Smart_Saline_Stand_Project_Report.docx"
+OUT_DOCX_ALT = ROOT / "docs" / "Smart_Saline_Stand_Project_Report_new.docx"
 ASSETS = ROOT / "docs" / "report-assets"
 ASSETS.mkdir(parents=True, exist_ok=True)
 
@@ -230,6 +231,38 @@ def add_table(doc, headers, rows, header_color="1D4ED8"):
     return table
 
 
+def add_body(doc, text, size=9):
+    p = doc.add_paragraph(text)
+    for r in p.runs:
+        r.font.size = Pt(size)
+    return p
+
+
+def add_bullets(doc, items, size=8):
+    for b in items:
+        p = doc.add_paragraph(b, style="List Bullet")
+        for r in p.runs:
+            r.font.size = Pt(size)
+
+
+def diagram_impact():
+    w, h = 920, 340
+    img = Image.new("RGB", (w, h), "#FFF7ED")
+    d = ImageDraw.Draw(img)
+    d.text((20, 14), "Hospital Impact — Who Benefits", fill="#9A3412", font=font(22, True))
+    cards = [
+        (20, 60, "#2563EB", "Patients", "Faster help\nBangla/English voice\nFewer empty IVs"),
+        (250, 60, "#0F766E", "Nurses", "Role queues\nBed LEDs\nFingerprint log"),
+        (480, 60, "#7C3AED", "Doctors", "Less noise\nEscalation only\nClinical focus"),
+        (710, 60, "#B45309", "Hospital", "Low-cost IoT\nLive ward view\nQuality trail"),
+    ]
+    for x, y, c, title, body in cards:
+        d.rounded_rectangle([x, y, x + 200, y + 240], radius=16, fill=c)
+        d.text((x + 18, y + 24), title, fill="white", font=font(18, True))
+        d.multiline_text((x + 18, y + 80), body, fill="#F8FAFC", font=font(14, True), spacing=6)
+    return save(img, "impact.png")
+
+
 def build():
     arch = diagram_architecture()
     pins = diagram_pins()
@@ -237,6 +270,7 @@ def build():
     voice = diagram_voice_flow()
     llm = diagram_llm()
     web = diagram_web()
+    impact = diagram_impact()
 
     doc = Document()
     section = doc.sections[0]
@@ -259,16 +293,59 @@ def build():
     s.font.color.rgb = RGBColor(0x33, 0x41, 0x55)
 
     add_heading(doc, "1. Purpose", 1, RGBColor(0x1D, 0x4E, 0xD8))
-    doc.add_paragraph(
+    add_body(
+        doc,
         "Hospital bedside prototype: monitor saline bag weight, route patient voice requests "
         "(Bangla/English) to Nurse / Utility / Food staff, verify staff with fingerprint, "
-        "and show live status on a React nurse-station dashboard."
-    ).runs[0].font.size = Pt(9)
+        "and show live status on a React nurse-station dashboard.",
+    )
 
-    add_heading(doc, "2. Architecture", 1, RGBColor(0x0F, 0x76, 0x6E))
+    add_heading(doc, "2. Importance & Why It Matters", 1, RGBColor(0xBE, 0x12, 0x3C))
+    add_body(
+        doc,
+        "Busy wards suffer from empty saline bags, silent patient needs, and unclear who should "
+        "respond. This project turns the bedside into a connected care point: sensors watch IV "
+        "fluid, patients speak requests, AI assigns the right role, and the nursing station sees "
+        "everything live — without flooding doctors with every bedside ask. Built for high-load, "
+        "mixed-language hospital settings with low-cost hardware.",
+        8,
+    )
+
+    add_heading(doc, "3. Key Features & Functionalities", 1, RGBColor(0x0E, 0x74, 0x90))
+    add_table(
+        doc,
+        ["Feature", "Function"],
+        [
+            ["Smart saline monitor", "Weight % + low-bag nurse alert + LED"],
+            ["Bedside voice (BN/EN)", "PTT mic → Whisper → local LLM role"],
+            ["Safe medical routing", "Never doctor-direct; escalate via nurse"],
+            ["Entity LEDs", "Doctor/Nurse/Utility/Food at bed"],
+            ["Fingerprint ID", "Complete tasks + clear LED + stats"],
+            ["Live dashboard", "Beds, saline, voice feed, entity boards"],
+            ["Local LLM", "Ollama qwen2.5 on hospital PC"],
+            ["Realtime Firebase", "ESP32 ↔ cloud ↔ React stay in sync"],
+        ],
+        "0E7490",
+    )
+
+    add_heading(doc, "4. Significance for Hospitals & Medical Systems", 1, RGBColor(0x9A, 0x34, 0x12))
+    doc.add_picture(str(impact), width=Inches(6.2))
+    add_bullets(
+        doc,
+        [
+            "Patients: faster contextual help; Bangla/English voice; fewer unnoticed empty IVs.",
+            "Nurses: role-based queues + bed LEDs instead of one overloaded call bell.",
+            "Doctors: shielded from food/utility noise; see only escalated clinical urgency.",
+            "Admin: low-cost digital ward step; live visibility; request/completion trail.",
+            "System-level: call-bell culture → structured digital triage (IoT + AI + identity).",
+            "Fits teaching hospitals / smart-bed pilots without replacing the whole HIS.",
+        ],
+    )
+
+    add_heading(doc, "5. Architecture", 1, RGBColor(0x0F, 0x76, 0x6E))
     doc.add_picture(str(arch), width=Inches(6.2))
 
-    add_heading(doc, "3. Hardware Pin Diagram", 1, RGBColor(0x7C, 0x2D, 0x12))
+    add_heading(doc, "6. Hardware Pin Diagram", 1, RGBColor(0x7C, 0x2D, 0x12))
     doc.add_picture(str(pins), width=Inches(6.2))
     add_table(
         doc,
@@ -283,14 +360,16 @@ def build():
         "7C2D12",
     )
 
-    add_heading(doc, "4. Wiring & Circuit Connections", 1, RGBColor(0x4C, 0x1D, 0x95))
+    add_heading(doc, "7. Wiring & Circuit Connections", 1, RGBColor(0x4C, 0x1D, 0x95))
     doc.add_picture(str(wiring), width=Inches(6.2))
-    doc.add_paragraph(
+    add_body(
+        doc,
         "Common GND for all modules. Never put INMP441 on 5V. Fingerprint modules usually need 5V. "
-        "During ESP32 flash, disconnect HX711 from GPIO2 if upload fails."
-    ).runs[0].font.size = Pt(8)
+        "During ESP32 flash, disconnect HX711 from GPIO2 if upload fails.",
+        8,
+    )
 
-    add_heading(doc, "5. Voice + Local LLM Working Flow", 1, RGBColor(0xC2, 0x41, 0x0C))
+    add_heading(doc, "8. Voice + Local LLM Working Flow", 1, RGBColor(0xC2, 0x41, 0x0C))
     doc.add_picture(str(voice), width=Inches(6.2))
     doc.add_picture(str(llm), width=Inches(6.2))
     add_code(
@@ -308,7 +387,7 @@ def build():
         "source: local-llm | local-llm+rules | fallback-rules",
     )
 
-    add_heading(doc, "6. Firmware Snippets", 1, RGBColor(0x15, 0x80, 0x3D))
+    add_heading(doc, "9. Firmware Snippets", 1, RGBColor(0x15, 0x80, 0x3D))
     add_code(
         doc,
         "// config.h (canonical DevKit)\n"
@@ -326,7 +405,7 @@ def build():
         "if (percent < LOW_SALINE_THRESHOLD_PCT) createNurseTask + LED nurse;",
     )
 
-    add_heading(doc, "7. Web Dashboard", 1, RGBColor(0x43, 0x38, 0xCA))
+    add_heading(doc, "10. Web Dashboard", 1, RGBColor(0x43, 0x38, 0xCA))
     doc.add_picture(str(web), width=Inches(6.2))
     add_code(
         doc,
@@ -335,7 +414,7 @@ def build():
         "Stack: React + Vite + Tailwind + Firebase SDK",
     )
 
-    add_heading(doc, "8. Firebase Data (compact)", 1, RGBColor(0xB4, 0x53, 0x09))
+    add_heading(doc, "11. Firebase Data (compact)", 1, RGBColor(0xB4, 0x53, 0x09))
     add_code(
         doc,
         "beds/{bedId}/saline, entityLEDs, lastVoice, patient\n"
@@ -343,7 +422,7 @@ def build():
         "voiceMessages/{id}  demo bed: bed-a101  device: ESP32-BED-A101",
     )
 
-    add_heading(doc, "9. Run / Demo (short)", 1, RGBColor(0x0E, 0x74, 0x90))
+    add_heading(doc, "12. Run / Demo (short)", 1, RGBColor(0x0E, 0x74, 0x90))
     add_code(
         doc,
         "# Terminal 1 — Ollama already running with qwen2.5:3b-instruct\n"
@@ -353,18 +432,18 @@ def build():
         "# Hold PTT → speak → release → task + LED",
     )
 
-    add_heading(doc, "10. Business Rules", 1, RGBColor(0xBE, 0x12, 0x3C))
-    bullets = [
-        "Patient voice never creates a Doctor task directly.",
-        "Medical urgency → Nurse task + escalationSuggested: doctor.",
-        "Greeting / noise → entity none (no task).",
-        "Fingerprint match completes pending tasks and clears LED.",
-        "LEDs mirror beds/<id>/entityLEDs from Firebase.",
-    ]
-    for b in bullets:
-        p = doc.add_paragraph(b, style="List Bullet")
-        for r in p.runs:
-            r.font.size = Pt(9)
+    add_heading(doc, "13. Business Rules", 1, RGBColor(0xBE, 0x12, 0x3C))
+    add_bullets(
+        doc,
+        [
+            "Patient voice never creates a Doctor task directly.",
+            "Medical urgency → Nurse task + escalationSuggested: doctor.",
+            "Greeting / noise → entity none (no task).",
+            "Fingerprint match completes pending tasks and clears LED.",
+            "LEDs mirror beds/<id>/entityLEDs from Firebase.",
+        ],
+        9,
+    )
 
     note = doc.add_paragraph()
     n = note.add_run(
@@ -375,8 +454,12 @@ def build():
     n.font.italic = True
     n.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
 
-    doc.save(OUT_DOCX)
-    print(f"Wrote {OUT_DOCX}")
+    try:
+        doc.save(OUT_DOCX)
+        print(f"Wrote {OUT_DOCX}")
+    except PermissionError:
+        doc.save(OUT_DOCX_ALT)
+        print(f"Locked original — wrote {OUT_DOCX_ALT} (close Word and rename if needed)")
 
 
 if __name__ == "__main__":
